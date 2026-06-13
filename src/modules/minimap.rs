@@ -575,6 +575,7 @@ mod tests {
             tile_width: w,
             tile_height: h,
             tab_index: None,
+            floating_pos: None,
         }
     }
 
@@ -702,6 +703,8 @@ mod tests {
             active_workspace_id,
             active_workspace_name: String::new(),
             special_workspace_name: String::new(),
+            view_point: None,
+            logical_size: None,
         }
     }
 
