@@ -86,7 +86,7 @@ pub async fn run_listener(tx: &broadcast::Sender<ServiceEvent<CompositorService>
     let _ = reader.get_mut().shutdown().await;
 
     let mut internal_state = EventStreamState::default();
-    let mut output_order = query_output_order().await;
+    let mut outputs = query_outputs().await;
 
     // 6. Loop forever using the SAME reader
     loop {
@@ -113,23 +113,18 @@ pub async fn run_listener(tx: &broadcast::Sender<ServiceEvent<CompositorService>
             }
         };
 
-        // Niri sends no event when outputs change, but adding or removing one
-        // moves workspaces and moving one reloads the config, so the layout is
-        // read again on either.
-        let refresh_outputs = matches!(
-            event,
-            Event::WorkspacesChanged { .. } | Event::ConfigLoaded { .. }
-        );
+        // Checked before applying, against the tile sizes known so far.
+        let refresh_outputs = outputs_may_have_changed(&event, &internal_state);
 
         // Apply to internal Niri state tracker
         internal_state.apply(event);
 
         if refresh_outputs {
-            output_order = query_output_order().await;
+            outputs = query_outputs().await;
         }
 
         // Map to generic Ashell state
-        let state = map_state(&internal_state, &output_order);
+        let state = map_state(&internal_state, &outputs);
 
         // Emit Update
         let _ = tx.send(ServiceEvent::Update(CompositorEvent::StateChanged(
@@ -138,6 +133,30 @@ pub async fn run_listener(tx: &broadcast::Sender<ServiceEvent<CompositorService>
     }
 
     Ok(())
+}
+
+/// Whether `event` may follow a change to the outputs' layout or logical
+/// sizes, given the state before it's applied. niri has no output event, so
+/// this goes by what an output change brings along:
+/// - hotplug moves workspaces between outputs (`WorkspacesChanged`), also
+///   when a different monitor comes back on the same connector;
+/// - moving an output, or changing its mode, scale or transform, in the
+///   config reloads it (`ConfigLoaded`);
+/// - a change at runtime (`niri msg output`) resizes the tiles on that output
+///   (`WindowLayoutsChanged` with a new tile size). Scrolling only moves tiles,
+///   so it doesn't count.
+fn outputs_may_have_changed(event: &Event, state: &EventStreamState) -> bool {
+    match event {
+        Event::WorkspacesChanged { .. } | Event::ConfigLoaded { .. } => true,
+        Event::WindowLayoutsChanged { changes } => changes.iter().any(|(id, layout)| {
+            state
+                .windows
+                .windows
+                .get(id)
+                .is_some_and(|w| w.layout.tile_size != layout.tile_size)
+        }),
+        _ => false,
+    }
 }
 
 async fn connect() -> Result<UnixStream> {
@@ -210,8 +229,19 @@ async fn app_window_id(pid: Option<u32>, apps: &[String], title: Option<&str>) -
         .ok_or_else(|| anyhow!("No window found for pid {pid:?} or apps {apps:?}"))
 }
 
-/// Output names in the order niri lays them out, empty if the request fails.
-async fn query_output_order() -> Vec<String> {
+/// What ashell reads from niri's outputs, which aren't part of the event
+/// stream.
+#[derive(Debug, Default)]
+struct OutputLayout {
+    /// Output names in the order niri lays them out.
+    order: Vec<String>,
+    /// Logical size of every output with a mode, by name.
+    #[expect(dead_code, reason = "for consumers to come")]
+    sizes: HashMap<String, (u32, u32)>,
+}
+
+/// The outputs' layout, empty if the request fails.
+async fn query_outputs() -> OutputLayout {
     let outputs = async {
         let mut stream = connect().await?;
         match send_request(&mut stream, Request::Outputs).await? {
@@ -222,14 +252,20 @@ async fn query_output_order() -> Vec<String> {
     .await;
 
     match outputs {
-        Ok(outputs) => order_outputs(
-            outputs
-                .into_values()
-                .map(|o| (o.name, o.logical.map(|l| (l.x, l.y)))),
-        ),
+        Ok(outputs) => OutputLayout {
+            order: order_outputs(
+                outputs
+                    .values()
+                    .map(|o| (o.name.clone(), o.logical.map(|l| (l.x, l.y)))),
+            ),
+            sizes: outputs
+                .into_iter()
+                .filter_map(|(name, o)| o.logical.map(|l| (name, (l.width, l.height))))
+                .collect(),
+        },
         Err(e) => {
             log::warn!("Failed to read Niri outputs, ordering them by name: {e}");
-            Vec::new()
+            OutputLayout::default()
         }
     }
 }
@@ -249,7 +285,7 @@ fn order_outputs(outputs: impl Iterator<Item = (String, Option<(i32, i32)>)>) ->
         .collect()
 }
 
-fn map_state(niri: &EventStreamState, output_order: &[String]) -> CompositorState {
+fn map_state(niri: &EventStreamState, outputs: &OutputLayout) -> CompositorState {
     let output_to_active_ws: HashMap<_, _> = niri
         .workspaces
         .workspaces
@@ -271,7 +307,8 @@ fn map_state(niri: &EventStreamState, output_order: &[String]) -> CompositorStat
         .keys()
         .sorted_by_key(|name| {
             (
-                output_order
+                outputs
+                    .order
                     .iter()
                     .position(|o| o == *name)
                     .unwrap_or(usize::MAX),
@@ -431,6 +468,7 @@ fn map_state(niri: &EventStreamState, output_order: &[String]) -> CompositorStat
 #[cfg(test)]
 mod tests {
     use super::*;
+    use niri_ipc::{Window, WindowLayout};
 
     fn ws(id: u64, idx: u8, name: Option<&str>, output: &str, active: bool) -> niri_ipc::Workspace {
         niri_ipc::Workspace {
@@ -460,6 +498,13 @@ mod tests {
             .collect()
     }
 
+    fn ordered(names: &[&str]) -> OutputLayout {
+        OutputLayout {
+            order: names.iter().map(|n| n.to_string()).collect(),
+            ..OutputLayout::default()
+        }
+    }
+
     #[test]
     fn outputs_follow_the_layout() {
         let order = order_outputs(
@@ -485,7 +530,7 @@ mod tests {
         workspaces.push(ws(11, 6, None, "DP-2", false));
         workspaces.push(ws(23, 5, None, "DP-1", false));
 
-        let mapped = map_state(&state(workspaces), &["DP-1".to_owned(), "DP-2".to_owned()]);
+        let mapped = map_state(&state(workspaces), &ordered(&["DP-1", "DP-2"]));
         assert_eq!(
             labels(&mapped),
             [
@@ -519,10 +564,68 @@ mod tests {
             ws(2, 1, Some("b"), "DP-1", true),
             ws(3, 1, Some("c"), "DP-2", true),
         ];
-        let mapped = map_state(&state(workspaces), &["DP-2".to_owned()]);
+        let mapped = map_state(&state(workspaces), &ordered(&["DP-2"]));
         assert_eq!(
             labels(&mapped),
             [(1, "c", "DP-2"), (2, "b", "DP-1"), (3, "a", "HDMI-A-1")]
         );
+    }
+
+    fn window(id: u64, tile_size: (f64, f64), view_pos: Option<(f64, f64)>) -> Window {
+        Window {
+            id,
+            title: None,
+            app_id: None,
+            pid: None,
+            workspace_id: Some(1),
+            is_focused: false,
+            is_floating: false,
+            is_urgent: false,
+            layout: WindowLayout {
+                pos_in_scrolling_layout: Some((1, 1)),
+                tile_size,
+                window_size: (0, 0),
+                tile_pos_in_workspace_view: view_pos,
+                window_offset_in_tile: (0.0, 0.0),
+            },
+            focus_timestamp: None,
+        }
+    }
+
+    fn state_with(windows: Vec<Window>) -> EventStreamState {
+        let mut state = EventStreamState::default();
+        state.apply(Event::WindowsChanged { windows });
+        state
+    }
+
+    #[test]
+    fn hotplug_and_config_reload_refresh_outputs() {
+        let state = EventStreamState::default();
+        let hotplug = Event::WorkspacesChanged { workspaces: vec![] };
+        let reload = Event::ConfigLoaded { failed: false };
+        assert!(outputs_may_have_changed(&hotplug, &state));
+        assert!(outputs_may_have_changed(&reload, &state));
+    }
+
+    #[test]
+    fn resized_tiles_refresh_outputs() {
+        let state = state_with(vec![window(1, (800.0, 1000.0), Some((0.0, 40.0)))]);
+        let rescaled = Event::WindowLayoutsChanged {
+            changes: vec![(1, window(1, (400.0, 500.0), Some((0.0, 40.0))).layout)],
+        };
+        assert!(outputs_may_have_changed(&rescaled, &state));
+    }
+
+    #[test]
+    fn scrolling_does_not_refresh_outputs() {
+        let state = state_with(vec![window(1, (800.0, 1000.0), Some((0.0, 40.0)))]);
+        let scrolled = Event::WindowLayoutsChanged {
+            changes: vec![(1, window(1, (800.0, 1000.0), Some((-200.0, 40.0))).layout)],
+        };
+        let unknown = Event::WindowLayoutsChanged {
+            changes: vec![(2, window(2, (400.0, 500.0), None).layout)],
+        };
+        assert!(!outputs_may_have_changed(&scrolled, &state));
+        assert!(!outputs_may_have_changed(&unknown, &state));
     }
 }
