@@ -196,7 +196,7 @@ turn the feature on and off, the icon is the switch.
   secured one joins it when it is saved, and asks for its password when it
   is not. The icon at the head turns Wi-Fi on or off; opening the page with
   it on scans, and the button under the list scans again. Where
-  NetworkManager runs, the network in use has a Share button.
+  NetworkManager runs, the network in use has a QR code button.
 - **Share Wi-Fi**, from that button: a QR code another device scans to
   join the network, and its password to type by hand. The password is read
   when the page opens and kept only while it shows.

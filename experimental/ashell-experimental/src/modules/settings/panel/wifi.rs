@@ -16,6 +16,7 @@ use styletto::components::input::password_field;
 use styletto::components::list::{back, empty, page_header, row, scroll_list};
 use styletto::components::tile;
 use styletto::components::toggle::toggle;
+use styletto::components::tooltip::tooltip;
 use styletto::foundations::control::Size;
 use styletto::foundations::icons::spinning;
 use styletto::foundations::tokens::{icon as icon_box, radius, size};
@@ -248,11 +249,13 @@ fn nearby_row(settings: Settings, stack: RwSignal<Vec<Page>>, network: Nearby) -
     let share = network.shareable.then(|| {
         let ssid = network.ssid.clone();
 
-        button()
-            .label(t!("settings-wifi-share"))
-            .size(Size::Sm)
-            .fill(Fill::Ghost)
-            .on_click(move || push(stack, Page::Share(ssid.clone())))
+        tooltip(t!("settings-wifi-share")).child(
+            button()
+                .icon(Icon::QrCode)
+                .size(Size::Sm)
+                .fill(Fill::Ghost)
+                .on_click(move || push(stack, Page::Share(ssid.clone()))),
+        )
     });
     let join = (!network.connected).then(|| {
         let network = network.clone();
