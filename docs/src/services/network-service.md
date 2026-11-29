@@ -85,7 +85,7 @@ In the UI, the settings module shows the oldest request in the Wi-Fi password di
 - A menu opened that way closes once the request ends (answered, dismissed or withdrawn), while a menu the user opened stays open and releases the keyboard, unless Escape needs it.
 - With the bar hidden, or no bar at all, the requests are declined at once.
 
-Closing the menu without answering keeps the request pending, and the dialog comes back when the menu opens.
+Closing the menu without answering cancels the request shown, and only that one: `App::update` notes the request shown in an open settings menu and the bar that menu is on before each message, and if no open settings menu shows it afterwards and the request wasn't ended otherwise (answered, withdrawn), the menu was left without an answer. When that bar still exists, the user closed the menu (Escape, a click outside, the settings button, another menu type, hiding the bar), and the request gets `PasswordReply::Cancel`. When the bar is gone too (an output removed, surfaces recreated by a reload), the menu was lost with it: the request stays pending and shows again on a bar there is. Either way the next pending request then opens the menu like a new one.
 
 ## Capabilities
 

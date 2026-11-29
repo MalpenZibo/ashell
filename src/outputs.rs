@@ -696,6 +696,13 @@ impl Outputs {
             .and_then(Menu::surface_id)
     }
 
+    /// The bar surface of the output `id`, a bar or a menu surface, is on.
+    pub fn bar_of(&self, id: SurfaceId) -> Option<SurfaceId> {
+        self.find_by_surface_id(id)
+            .and_then(|(_, shell_info, _)| shell_info.as_ref())
+            .map(|si| si.id)
+    }
+
     /// The bar surface of the first output that has one.
     pub fn first_bar(&self) -> Option<SurfaceId> {
         self.entries

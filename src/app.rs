@@ -23,7 +23,7 @@ use crate::{
     },
     osd::{self, Osd},
     outputs::{HasOutput, Outputs},
-    services::{ReadOnlyService, xdg_icons},
+    services::{ReadOnlyService, network::PasswordRequestId, xdg_icons},
     theme::{AshellTheme, BarLayout, Paint, backdrop_color, darken_color, init_theme, use_theme},
 };
 use ashell_i18n::{Localizer, init_localizer};
@@ -366,6 +366,48 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let password_menu = self.password_menu();
+        let task = self.handle(message);
+
+        match password_menu {
+            Some(password_menu) => Task::batch(vec![task, self.password_menu_left(password_menu)]),
+            None => task,
+        }
+    }
+
+    /// The password request shown in an open settings menu, and the bar of
+    /// that menu.
+    fn password_menu(&self) -> Option<(PasswordRequestId, SurfaceId)> {
+        let request = self.settings.shown_password_request()?;
+        let menu = self.outputs.open_menu_of_type(&MenuType::Settings)?;
+        Some((request, self.outputs.bar_of(menu)?))
+    }
+
+    /// Ends the dialog of `request` when no open settings menu shows it
+    /// anymore. A menu closed while its bar is still there was closed by the
+    /// user, which cancels the request. A menu lost with its bar (an output
+    /// removed, surfaces recreated by a reload) was not: the request shows
+    /// again on a bar there is. Either way the next request shows as a new one.
+    fn password_menu_left(
+        &mut self,
+        (request, bar): (PasswordRequestId, SurfaceId),
+    ) -> Task<Message> {
+        if self.settings.shown_password_request() != Some(request)
+            || self
+                .outputs
+                .open_menu_of_type(&MenuType::Settings)
+                .is_some()
+        {
+            return Task::none();
+        }
+
+        let closed_by_user = matches!(self.outputs.has(bar), Some(HasOutput::Main));
+        self.settings.close_password_request(closed_by_user);
+        self.settings_menu_for_request = false;
+        self.sync_password_request(false)
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::ConfigChanged(config) => {
                 info!("New config: {config:?}");

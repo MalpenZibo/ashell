@@ -433,13 +433,29 @@ impl Settings {
 
     /// Whether the dialog shown answers a password request.
     pub fn shows_password_request(&self) -> bool {
-        matches!(
-            self.network_dialog,
+        self.shown_password_request().is_some()
+    }
+
+    /// The password request the dialog shown answers.
+    pub fn shown_password_request(&self) -> Option<PasswordRequestId> {
+        match self.network_dialog {
             Some(NetworkDialogState::Password {
-                request: Some(_),
-                ..
-            })
-        )
+                request: Some(id), ..
+            }) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Closes the dialog of the password request shown, and cancels the
+    /// request when `cancel`: otherwise it shows again on the next sync.
+    pub fn close_password_request(&mut self, cancel: bool) {
+        if let Some(id) = self.shown_password_request() {
+            if cancel {
+                self.network.reply_password(id, PasswordReply::Cancel);
+            }
+            self.network_dialog = None;
+            self.network_dialog_show_password = false;
+        }
     }
 
     fn toggle_submenu_to(&mut self, target: SubMenu) {

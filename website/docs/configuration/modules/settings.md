@@ -155,9 +155,12 @@ ever opened, it opens on the first bar: at its left edge when the settings
 module is on the left of the bar, at its right edge otherwise. While the bar is
 hidden, ashell leaves the question to other agents.
 
-Cancelling the dialog stops the connection attempt. Closing the menu without
-answering leaves the question open: the dialog comes back when the menu opens,
-until NetworkManager or IWD stops waiting for it.
+Cancelling the dialog stops the connection attempt. So does closing the menu
+without answering, with Escape, a click outside, the settings button or by
+opening another menu. If another network is waiting for a password, the menu
+then opens again with its dialog. A menu that goes away with its bar, when a
+monitor is unplugged for example, does not cancel anything: the dialog opens
+again on another bar.
 
 With NetworkManager, ashell is a secret agent, like the GNOME and KDE desktops.
 It answers only the passwords of WPA, WPA2 and WPA3 Personal networks, and only
