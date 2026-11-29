@@ -476,23 +476,12 @@ impl NetworkSettings {
                 .iter()
                 .any(|c| matches!(c, KnownConnection::Vpn { .. }))
                 .then(|| {
-                    // Create HashMap for O(1) lookup of known VPNs
-                    let known_vpn_map: std::collections::HashMap<&str, &Vpn> = service
+                    let actives: Vec<&Vpn> = service
                         .known_connections
                         .iter()
                         .filter_map(|c| match c {
-                            KnownConnection::Vpn(vpn) => Some((vpn.name.as_str(), vpn)),
-                            _ => None,
-                        })
-                        .collect();
-
-                    // Find active VPNs using O(1) lookup
-                    let actives: Vec<&Vpn> = service
-                        .active_connections
-                        .iter()
-                        .filter_map(|c| match c {
-                            ActiveConnectionInfo::Vpn { name, .. } => {
-                                known_vpn_map.get(name.as_str()).copied()
+                            KnownConnection::Vpn(vpn) if service.active_vpn(vpn).is_some() => {
+                                Some(vpn)
                             }
                             _ => None,
                         })
@@ -683,15 +672,6 @@ impl NetworkSettings {
         show_more_button: bool,
     ) -> Element<'a, Message> {
         let space = use_theme(|t| t.space);
-        // Create HashSet of active VPN names for O(1) lookup
-        let active_vpn_names: std::collections::HashSet<&str> = service
-            .active_connections
-            .iter()
-            .filter_map(|c| match c {
-                ActiveConnectionInfo::Vpn { name, .. } => Some(name.as_str()),
-                _ => None,
-            })
-            .collect();
 
         // Collect and sort the VPNs
         let mut vpns: Vec<_> = service
@@ -708,8 +688,7 @@ impl NetworkSettings {
         let vpn_list = Column::with_children(
             vpns.into_iter()
                 .map(|vpn| {
-                    // O(1) lookup instead of O(n) .any() call
-                    let is_active = active_vpn_names.contains(vpn.name.as_str());
+                    let is_active = service.active_vpn(vpn).is_some();
 
                     row!(
                         text(vpn.name.to_string()).width(Length::Fill),

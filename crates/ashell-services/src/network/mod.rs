@@ -254,6 +254,8 @@ pub enum ActiveConnectionInfo {
     Vpn {
         name: String,
         object_path: OwnedObjectPath,
+        /// The saved profile it runs: two profiles can have the same name.
+        profile_path: OwnedObjectPath,
     },
 }
 
@@ -295,10 +297,33 @@ impl NetworkData {
         self.backend == Backend::NetworkManager && !self.is_known_ssid(ssid)
     }
 
+    /// The active connection of `vpn`, if it is connected.
+    pub fn active_vpn(&self, vpn: &Vpn) -> Option<&OwnedObjectPath> {
+        active_vpn(&self.active_connections, vpn)
+    }
+
     /// Whether [`Network::read_psk`] can read the passphrase of the network in use.
     pub fn can_read_psk(&self) -> bool {
         self.backend == Backend::NetworkManager
     }
+}
+
+/// The active connection running the profile of `vpn`, matched by path, not
+/// by name.
+fn active_vpn<'a>(
+    active_connections: &'a [ActiveConnectionInfo],
+    vpn: &Vpn,
+) -> Option<&'a OwnedObjectPath> {
+    active_connections
+        .iter()
+        .find_map(|connection| match connection {
+            ActiveConnectionInfo::Vpn {
+                object_path,
+                profile_path,
+                ..
+            } if *profile_path == vpn.path => Some(object_path),
+            _ => None,
+        })
 }
 
 /// Wi-Fi devices NetworkManager scans on at our request. It has no property
@@ -1012,6 +1037,7 @@ mod tests {
             ActiveConnectionInfo::Vpn {
                 name: "HomeNet".to_string(),
                 object_path: OwnedObjectPath::try_from("/vpn").unwrap(),
+                profile_path: OwnedObjectPath::try_from("/profile").unwrap(),
             },
             ActiveConnectionInfo::WiFi {
                 name: "HomeNet".to_string(),
@@ -1040,6 +1066,27 @@ mod tests {
         ));
 
         assert!(!patch.apply(&mut data));
+    }
+
+    #[test]
+    fn vpns_with_the_same_name_are_told_apart_by_profile() {
+        let path = |path: &str| OwnedObjectPath::try_from(path).unwrap();
+        let vpn = |profile: &str| Vpn {
+            name: "Office".to_string(),
+            path: path(profile),
+        };
+        let mut data = data(Vec::new());
+        data.active_connections = vec![ActiveConnectionInfo::Vpn {
+            name: "Office".to_string(),
+            object_path: path("/active/7"),
+            profile_path: path("/settings/2"),
+        }];
+
+        assert_eq!(data.active_vpn(&vpn("/settings/1")), None);
+        assert_eq!(
+            data.active_vpn(&vpn("/settings/2")),
+            Some(&path("/active/7"))
+        );
     }
 
     #[test]

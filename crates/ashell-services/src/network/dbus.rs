@@ -1,8 +1,9 @@
 use super::{
     AccessPointData, AccessPointOf, ActiveConnectionInfo, Backend, ConnectivityState, Event,
     KnownConnection, ManagedObjects, NETWORK_MANAGER, NetworkBackend, NetworkData, Patch,
-    PendingScans, Properties, PskOutcome, Redacted, Vpn, WifiSecurity, array, best_per_ssid,
-    interface, known_access_points, list, managed_objects, object_path, object_property, property,
+    PendingScans, Properties, PskOutcome, Redacted, Vpn, WifiSecurity, active_vpn, array,
+    best_per_ssid, interface, known_access_points, list, managed_objects, object_path,
+    object_property, property,
 };
 use crate::bus::{self, changes_any, interface_properties_changed};
 use futures::{
@@ -396,16 +397,9 @@ impl NetworkBackend for NetworkDbus<'_> {
 
     async fn toggle_vpn(&self, vpn: &Vpn) -> anyhow::Result<()> {
         let objects = self.objects().await?;
-        let active = active_connections(&objects, manager(&objects)?)
-            .into_iter()
-            .find_map(|connection| match connection {
-                ActiveConnectionInfo::Vpn { name, object_path } if name == vpn.name => {
-                    Some(object_path)
-                }
-                _ => None,
-            });
+        let active_connections = active_connections(&objects, manager(&objects)?);
 
-        if let Some(connection) = active {
+        if let Some(connection) = active_vpn(&active_connections, vpn).cloned() {
             debug!("Deactivating VPN: {connection:?}");
             self.nm.deactivate_connection(connection).await?;
         } else {
@@ -775,12 +769,16 @@ fn active_connections(objects: &ManagedObjects, manager: &Properties) -> Vec<Act
         let Some(name) = property::<&str>(connection, "Id").map(str::to_owned) else {
             continue;
         };
+        let profile_path = object_property(connection, "Connection");
 
         if property(connection, "Vpn").unwrap_or_default() {
-            info.push(ActiveConnectionInfo::Vpn {
-                name,
-                object_path: path,
-            });
+            if let Some(profile_path) = profile_path {
+                info.push(ActiveConnectionInfo::Vpn {
+                    name,
+                    object_path: path,
+                    profile_path,
+                });
+            }
             continue;
         }
 
@@ -807,10 +805,15 @@ fn active_connections(objects: &ManagedObjects, manager: &Properties) -> Vec<Act
                         });
                     }
                 }
-                DeviceType::WireGuard => info.push(ActiveConnectionInfo::Vpn {
-                    name: name.clone(),
-                    object_path: path.clone(),
-                }),
+                DeviceType::WireGuard => {
+                    if let Some(profile_path) = profile_path.clone() {
+                        info.push(ActiveConnectionInfo::Vpn {
+                            name: name.clone(),
+                            object_path: path.clone(),
+                            profile_path,
+                        });
+                    }
+                }
                 DeviceType::Other => {}
             }
         }
