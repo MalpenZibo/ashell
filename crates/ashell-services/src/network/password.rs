@@ -9,6 +9,16 @@ use zbus::OwnedObjectPath;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PasswordRequestId(u64);
 
+#[cfg(feature = "testing")]
+impl PasswordRequestId {
+    /// An id for a [`PasswordRequest`] a test builds, behind the `testing`
+    /// feature: for dev-dependencies only. Real ids come from the handle, and
+    /// one made here may match one of them.
+    pub const fn for_tests(id: u64) -> Self {
+        Self(id)
+    }
+}
+
 /// A daemon waiting for the passphrase of `ssid`, a WPA, WPA2 or WPA3
 /// Personal Wi-Fi network.
 #[derive(Debug, Clone, PartialEq, Eq)]

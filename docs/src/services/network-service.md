@@ -27,6 +27,7 @@ Like the other `ashell-services` services (see [Service Traits](service-traits.m
 - `execute(NetworkCommand)` scans, toggles Wi-Fi and VPNs, and joins access points. Toggles read the current state from the backend, and their effect arrives through `updates()`.
 - `read_psk(ssid)` reads the passphrase of the Wi-Fi network in use to share it (NetworkManager only, see `NetworkData::can_read_psk()`), and `PskOutcome::wifi_uri(ssid)` writes the `WIFI:` URI its QR code carries.
 - `password_requests()` yields the Wi-Fi passphrases NetworkManager or IWD wait for, and `reply_password(id, PasswordReply)` ends one (see [Password Requests](#password-requests)).
+- Request ids come from the handle. A test that builds a `PasswordRequest` itself enables the `testing` feature, in its dev-dependencies only, for `PasswordRequestId::for_tests(u64)`.
 
 Wi-Fi icons, band labels, the indicator state and the in-flight state of a share request stay in ashell: the icon mapping is the `ActiveConnectionInfoExt` extension trait in the glue, and the crate reports a `Band` the glue writes as "2.4 GHz" and so on. Like the brightness glue, the network glue creates the service on the first `Some` and the settings panel drops it on `None`.
 
