@@ -97,8 +97,6 @@ pub struct App {
     /// The open settings menu was opened for a password request: it closes
     /// once the request ends.
     settings_menu_for_request: bool,
-    /// That menu has neither the keyboard nor the focus until it is pressed.
-    settings_menu_awaits_press: bool,
 }
 
 mod message;
@@ -173,7 +171,6 @@ impl App {
                     osd: Osd::new(config.osd),
                     settings_menu_anchor: None,
                     settings_menu_for_request: false,
-                    settings_menu_awaits_press: false,
                 },
                 warm_icons,
             )
@@ -318,7 +315,6 @@ impl App {
     /// ended. Otherwise releases its keyboard, unless Escape needs it.
     fn password_dialog_closed(&mut self, menu: Option<SurfaceId>) -> Task<Message> {
         let for_request = std::mem::take(&mut self.settings_menu_for_request);
-        self.settings_menu_awaits_press = false;
         let enable_esc_key = self.general_config.enable_esc_key;
         match menu {
             Some(menu) if for_request => self.outputs.close_menu(menu, None, enable_esc_key),
@@ -355,9 +351,10 @@ impl App {
     }
 
     /// Toggles the settings menu of the bar `id`. One opened `for_request`
-    /// takes neither the keyboard nor the focus, since the user may be typing
-    /// in another app and their text and Enter would become the passphrase:
-    /// it takes them once pressed.
+    /// focuses nothing, since the user may be typing in another app and their
+    /// text and Enter would become the passphrase: its surface takes the
+    /// keyboard on demand, so the compositor hands it over when the user
+    /// clicks it, and that click focuses the input.
     fn toggle_settings_menu(
         &mut self,
         id: SurfaceId,
@@ -366,7 +363,6 @@ impl App {
     ) -> Task<Message> {
         self.settings_menu_anchor = Some((id, button_ui_ref));
         self.settings_menu_for_request = for_request;
-        self.settings_menu_awaits_press = false;
 
         let opened = match self.settings.update(modules::settings::Message::MenuOpened) {
             modules::settings::Action::Command(task) => task.map(Message::Settings),
@@ -376,14 +372,11 @@ impl App {
             id,
             MenuType::Settings,
             button_ui_ref,
-            self.general_config.enable_esc_key && !for_request,
+            self.general_config.enable_esc_key,
         );
         let keyboard = match self.outputs.open_menu_of_type(&MenuType::Settings) {
             Some(menu) if self.settings.shows_password_request() && for_request => {
-                self.settings_menu_awaits_press = true;
-                // A surface reused from a menu still closing, or of another
-                // type, may have the keyboard already
-                self.outputs.release_keyboard(menu)
+                self.outputs.request_keyboard(menu)
             }
             Some(menu) if self.settings.shows_password_request() => {
                 self.focus_password_request(menu)
@@ -446,7 +439,6 @@ impl App {
         let closed_by_user = matches!(self.outputs.has(bar), Some(HasOutput::Main));
         self.settings.close_password_request(closed_by_user);
         self.settings_menu_for_request = false;
-        self.settings_menu_awaits_press = false;
         self.sync_password_request(false)
     }
 
@@ -486,18 +478,6 @@ impl App {
             }
             Message::ToggleMenu(MenuType::Settings, id, button_ui_ref) => {
                 self.toggle_settings_menu(id, button_ui_ref, false)
-            }
-            Message::PasswordMenuPressed(surface) => {
-                match self.outputs.open_menu_of_type(&MenuType::Settings) {
-                    Some(menu)
-                        if self.settings_menu_awaits_press
-                            && iced::window::Id::from(menu) == surface =>
-                    {
-                        self.settings_menu_awaits_press = false;
-                        self.focus_password_request(menu)
-                    }
-                    _ => Task::none(),
-                }
             }
             Message::ToggleMenu(menu_type, id, button_ui_ref) => {
                 let mut cmd = vec![];
@@ -1072,17 +1052,6 @@ impl App {
                 _ => Message::None,
             }),
             iced::output_events().map(Message::OutputEvent),
-            if self.settings_menu_awaits_press {
-                listen_with(|evt, _, surface| match evt {
-                    iced::event::Event::Mouse(iced::mouse::Event::ButtonPressed(_))
-                    | iced::event::Event::Touch(iced::touch::Event::FingerPressed { .. }) => {
-                        Some(Message::PasswordMenuPressed(surface))
-                    }
-                    _ => None,
-                })
-            } else {
-                Subscription::none()
-            },
             // Only listen while Escape can close a menu; an idle listener
             // subscription still receives every interaction event and would
             // overflow iced's fixed-size event channel for nothing.

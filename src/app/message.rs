@@ -34,9 +34,6 @@ pub enum Message {
     IpcQuery(IpcCommand, Reply),
     OutputEvent(OutputEvent),
     CloseAllMenus,
-    /// A press on the surface, while a settings menu opened for a password
-    /// request waits for one to take the keyboard.
-    PasswordMenuPressed(iced::window::Id),
     ResumeFromSleep,
     None,
     ToggleVisibility,
