@@ -155,6 +155,12 @@ ever opened, it opens on the first bar: at its left edge when the settings
 module is on the left of the bar, at its right edge otherwise. While the bar is
 hidden, ashell leaves the question to other agents.
 
+A menu that opens by itself does not take the keyboard: you may be typing in
+another application, and your text would end up in the password. Click or tap
+the dialog to type the password; Escape works from then on too. Depending on
+the compositor, the field may need a second click before it receives the
+keys. In a menu you opened, the field takes the keyboard at once.
+
 Cancelling the dialog stops the connection attempt. So does closing the menu
 without answering, with Escape, a click outside, the settings button or by
 opening another menu. If another network is waiting for a password, the menu
