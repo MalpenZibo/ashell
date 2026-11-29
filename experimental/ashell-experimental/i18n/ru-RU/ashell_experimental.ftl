@@ -62,11 +62,45 @@ settings-off = Выключено
 settings-audio-output = Выход
 settings-audio-input = Вход
 settings-bluetooth-off = Адаптер Bluetooth выключен
-settings-bluetooth-connected = Подключено
-settings-bluetooth-disconnected = Отключено
+settings-connected = Подключено
+settings-disconnected = Отключено
+settings-wifi-secured = Защищённая
+settings-wifi-open = Открытая
+settings-wifi-share = Поделиться
+settings-wifi-share-title = Поделиться Wi-Fi
+settings-wifi-share-hint =
+    Отсканируйте этот QR-код другим устройством,
+    чтобы подключиться к «{ $ssid }»
+settings-wifi-share-password = Пароль Wi-Fi:
+settings-wifi-share-open = Открытая сеть: пароль не требуется.
+settings-wifi-share-unavailable = Пароль этой сети нельзя прочитать, поэтому поделиться им невозможно.
+settings-wifi-share-unsupported = Метод аутентификации этой сети нельзя передать через QR-код.
+settings-wifi-share-error = Не удалось прочитать пароль Wi-Fi.
 settings-power-profile-power-saver-description = Уменьшенная производительность и энергопотребление
 settings-power-profile-balanced-description = Стандартная производительность и энергопотребление
 settings-power-profile-performance-description = Высокая производительность и энергопотребление
+settings-wifi = Wi-Fi
+settings-wifi-off = Wi-Fi выключен
+settings-wifi-no-networks = Сети не найдены
+settings-wifi-saved = Сохранено
+settings-wifi-count =
+    { $count ->
+        [one] { $count } сеть
+        [few] { $count } сети
+       *[other] { $count } сетей
+    }
+settings-wifi-password-required = Требуется аутентификация
+settings-wifi-password = Пароль
+settings-wifi-connect = Подключиться
+settings-wifi-open-network = Открытая сеть
+settings-wifi-open-network-warning =
+    Сеть «{ $ssid }» открыта. Данные, передаваемые по этому соединению, могут быть видны другим.
+    Подключиться всё равно?
+settings-wifi-connect-once = Подключиться только в этот раз
+settings-cancel = Отмена
+settings-vpn = VPN
+settings-vpn-connected = Подключено VPN: { $count }
+settings-airplane = Режим полёта
 
 ## The config window
 config-settings = Настройки

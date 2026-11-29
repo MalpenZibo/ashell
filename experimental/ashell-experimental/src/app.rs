@@ -8,7 +8,7 @@ use styletto::theme::config::UiConfig;
 use styletto::ui::Ui;
 use styletto::{provide_ui, themed};
 
-use crate::bar;
+use crate::bar::{self, BarKey};
 use crate::config::{self, Config};
 use crate::modules::Modules;
 use crate::modules::configurator::Shown;
@@ -103,6 +103,13 @@ fn bars(config: Config, ui: Memo<Ui>) {
 
             let bar = config.bars[index].clone();
             let surface_config = bar::surface(&bar).output(info.id);
+            let key = BarKey {
+                output: info
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("{:?}", info.id)),
+                index,
+            };
 
             // New sizes make the bar again in its surface, and the space it
             // reserves follows them.
@@ -110,7 +117,7 @@ fn bars(config: Config, ui: Memo<Ui>) {
                 themed(ui, move || {
                     expect_context::<SurfaceHandle>().set_exclusive_zone(bar::reserved(&bar));
 
-                    bar::view(&bar)
+                    bar::view(&bar, key.clone())
                 })
                 .width(fill())
                 .height(fill())

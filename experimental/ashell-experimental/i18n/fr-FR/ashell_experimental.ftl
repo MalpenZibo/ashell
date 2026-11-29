@@ -62,11 +62,48 @@ settings-off = Désactivé
 settings-audio-output = Sortie
 settings-audio-input = Entrée
 settings-bluetooth-off = Bluetooth désactivé
-settings-bluetooth-connected = Connecté
-settings-bluetooth-disconnected = Déconnecté
+settings-connected = Connecté
+settings-disconnected = Déconnecté
+settings-wifi-secured = Sécurisé
+settings-wifi-open = Ouvert
+settings-wifi-share = Partager
+settings-wifi-share-title = Partager le Wi-Fi
+settings-wifi-share-hint =
+    Scannez ce QR code avec un autre appareil pour rejoindre
+    « { $ssid } »
+settings-wifi-share-password = Mot de passe Wi-Fi :
+settings-wifi-share-open = Réseau ouvert : aucun mot de passe requis.
+settings-wifi-share-unavailable = Le mot de passe de ce réseau n'est pas lisible, il ne peut donc pas être partagé.
+settings-wifi-share-unsupported = La méthode d'authentification de ce réseau ne peut pas être partagée par QR code.
+settings-wifi-share-error = Impossible de lire le mot de passe Wi-Fi.
 settings-power-profile-power-saver-description = Performances et consommation d’énergie réduites
 settings-power-profile-balanced-description = Performances et consommation d’énergie normales
 settings-power-profile-performance-description = Performances et consommation d’énergie élevées
+settings-wifi = Wi-Fi
+settings-wifi-off = Wi-Fi désactivé
+settings-wifi-no-networks = Aucun réseau trouvé
+settings-wifi-saved = Enregistré
+settings-wifi-count =
+    { $count ->
+        [one] { $count } réseau
+       *[other] { $count } réseaux
+    }
+settings-wifi-password-required = Authentification requise
+settings-wifi-password = Mot de passe
+settings-wifi-connect = Se connecter
+settings-wifi-open-network = Réseau ouvert
+settings-wifi-open-network-warning =
+    « { $ssid } » est un réseau ouvert. Les données envoyées via cette connexion peuvent être visibles par d'autres.
+    Voulez-vous tout de même vous connecter ?
+settings-wifi-connect-once = Se connecter uniquement cette fois
+settings-cancel = Annuler
+settings-vpn = VPN
+settings-vpn-connected =
+    { $count ->
+        [one] { $count } VPN connecté
+       *[other] { $count } VPN connectés
+    }
+settings-airplane = Mode avion
 
 ## The config window
 config-settings = Paramètres

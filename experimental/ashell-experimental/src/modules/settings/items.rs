@@ -1,8 +1,10 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use ashell_services::airplane::AirplaneMode;
 use ashell_services::audio::PortKind;
 use ashell_services::bluetooth::BluetoothState;
+use ashell_services::network::{ActiveConnectionInfo, ConnectivityState, NetworkData};
 use ashell_services::upower::{
     BatteryData, BatteryStatus, PeripheralDeviceKind, PowerProfile, UPowerData,
 };
@@ -38,6 +40,9 @@ const PERFORMANCE: &str = "performance";
 const POWER_SAVER: &str = "power_saver";
 const MUTED: &str = "muted";
 const UNMUTED: &str = "unmuted";
+const WIFI: &str = "wifi";
+const WIRED: &str = "wired";
+const DISCONNECTED: &str = "disconnected";
 
 /// The states an item can be in, for its `show`.
 pub fn states(id: ItemId) -> &'static [&'static str] {
@@ -49,6 +54,8 @@ pub fn states(id: ItemId) -> &'static [&'static str] {
         ItemId::IdleInhibitor => &[ON, OFF],
         ItemId::PowerProfile => &[BALANCED, PERFORMANCE, POWER_SAVER],
         ItemId::Volume | ItemId::Microphone => &[MUTED, UNMUTED],
+        ItemId::Network => &[WIFI, WIRED, DISCONNECTED],
+        ItemId::Airplane => &[ON, OFF],
         _ => &[],
     }
 }
@@ -61,6 +68,7 @@ pub fn notable(id: ItemId) -> &'static [&'static str] {
         ItemId::Bluetooth => &[ON],
         ItemId::IdleInhibitor => &[ON],
         ItemId::PowerProfile => &[PERFORMANCE, POWER_SAVER],
+        ItemId::Airplane => &[ON],
         _ => &[],
     }
 }
@@ -93,6 +101,11 @@ pub enum Options {
         sound: Sound,
         style: Style,
     },
+    Network {
+        style: Style,
+    },
+    Vpn,
+    Airplane,
 }
 
 /// Where a battery's charge turns to a warning and to an alert: below
@@ -129,9 +142,11 @@ impl Options {
         let known: &[&str] = match id {
             ItemId::Battery => &["style", "glyph", "warn_threshold", "alert_threshold"],
             ItemId::PeripheralBattery => &["style", "warn_threshold", "alert_threshold", "kinds"],
-            ItemId::Bluetooth | ItemId::Brightness | ItemId::Volume | ItemId::Microphone => {
-                &["style"]
-            }
+            ItemId::Bluetooth
+            | ItemId::Brightness
+            | ItemId::Volume
+            | ItemId::Microphone
+            | ItemId::Network => &["style"],
             _ => &[],
         };
         unknown_options(id, table, known, &mut problems);
@@ -168,6 +183,11 @@ impl Options {
                 sound: Sound::Input,
                 style: Style::read(table, Style::Icon, &mut problems),
             },
+            ItemId::Network => Options::Network {
+                style: Style::read(table, Style::Icon, &mut problems),
+            },
+            ItemId::Vpn => Options::Vpn,
+            ItemId::Airplane => Options::Airplane,
             _ => Options::Brightness {
                 style: Style::read(table, Style::Icon, &mut problems),
             },
@@ -251,6 +271,9 @@ pub fn view(settings: Settings, item: &Item) -> ItemView {
         Options::IdleInhibitor => idle_inhibitor(settings, item),
         Options::Brightness { style } => brightness(settings, item, style),
         Options::Sound { sound, style } => sound_item(settings, item, sound, style),
+        Options::Network { style } => network(settings, item, style),
+        Options::Vpn => vpn(settings, item),
+        Options::Airplane => airplane(settings, item),
     };
 
     ItemView {
@@ -648,6 +671,189 @@ pub(super) fn port_icon(sound: Sound, kind: Option<PortKind>) -> Icon {
     }
 }
 
+/// The connection the network item shows, as ashell's: the first wired or
+/// Wi-Fi one.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Link {
+    /// `weak` while the signal is all but gone.
+    Wifi {
+        name: String,
+        icon: Icon,
+        weak: bool,
+    },
+    Wired {
+        name: String,
+    },
+    Disconnected {
+        wifi_on: bool,
+    },
+}
+
+impl Link {
+    /// What the network item shows, `None` for nothing: in airplane mode
+    /// only a wired connection, as ashell's. Unlike ashell's, a wired
+    /// connection shows without a Wi-Fi device too; with neither, nothing.
+    pub(super) fn of(data: &NetworkData, airplane: bool) -> Option<Self> {
+        let active = data
+            .active_connections
+            .iter()
+            .find_map(|connection| match connection {
+                ActiveConnectionInfo::Wired { name } => Some(Link::Wired { name: name.clone() }),
+                ActiveConnectionInfo::WiFi { name, strength, .. } if !airplane => {
+                    Some(Link::Wifi {
+                        name: name.clone(),
+                        icon: wifi_icon(*strength),
+                        weak: *strength <= 1,
+                    })
+                }
+                _ => None,
+            });
+
+        match active {
+            Some(link) => Some(link),
+            None if airplane || !data.wifi_present => None,
+            None => Some(Link::Disconnected {
+                wifi_on: data.wifi_enabled,
+            }),
+        }
+    }
+
+    pub(super) fn icon(&self) -> Icon {
+        match self {
+            Link::Wifi { icon, .. } => *icon,
+            Link::Wired { .. } => Icon::EthernetPort,
+            Link::Disconnected { wifi_on } => idle_wifi_icon(*wifi_on),
+        }
+    }
+
+    fn name(&self) -> Option<&str> {
+        match self {
+            Link::Wifi { name, .. } | Link::Wired { name } => Some(name),
+            Link::Disconnected { .. } => None,
+        }
+    }
+
+    fn is(&self, state: &str) -> bool {
+        matches!(
+            (self, state),
+            (Link::Wifi { .. }, WIFI)
+                | (Link::Wired { .. }, WIRED)
+                | (Link::Disconnected { .. }, DISCONNECTED)
+        )
+    }
+}
+
+/// A Wi-Fi signal's icon, its arcs as strong.
+pub(super) fn wifi_icon(strength: u8) -> Icon {
+    Levels::WIFI.icon(strength as f32).unwrap_or(Icon::Wifi)
+}
+
+/// Wi-Fi in use on no network: no arc while on, a stroke through it while
+/// off.
+pub(super) fn idle_wifi_icon(on: bool) -> Icon {
+    if on { Icon::WifiZero } else { Icon::WifiOff }
+}
+
+/// The connection's icon, and its name as the value: a warning while the
+/// signal is all but gone and a danger without connectivity, as ashell's;
+/// dim with no connection.
+fn network(settings: Settings, item: &Item, style: Style) -> Drawn {
+    let network = settings.network.data;
+
+    let link = create_memo(move || {
+        let airplane = settings.airplane_on();
+
+        network.with(|state| {
+            state
+                .data
+                .as_ref()
+                .and_then(|data| Link::of(data, airplane))
+        })
+    });
+    let offline = create_memo(move || {
+        network.with(|state| {
+            state
+                .data
+                .as_ref()
+                .is_some_and(|data| data.connectivity == ConnectivityState::None)
+        })
+    });
+    let name = create_memo(move || {
+        link.with(|link| link.as_ref().and_then(Link::name).map(str::to_owned))
+    });
+    let named = create_memo(move || name.with(Option::is_some));
+    let is = move |state: &str| link.with(|link| link.as_ref().is_some_and(|link| link.is(state)));
+
+    let view = container()
+        .layout(centered_row(size::S1.px()))
+        .child(style.icon().then(|| {
+            icon(
+                move || link.with(|link| link.as_ref().map_or(Icon::WifiOff, Link::icon)),
+                icon_box::SMALL.px(),
+                look().color(move |c| {
+                    link.with(|link| match link {
+                        Some(Link::Wifi { weak: true, .. }) => c.warning.text,
+                        Some(Link::Disconnected { .. }) | None => c.dim,
+                        Some(_) if offline.get() => c.danger.text,
+                        Some(_) => c.text,
+                    })
+                }),
+            )
+        }))
+        .child(move || {
+            // Beside the icon only while there is a name; alone, always.
+            (style.value() && (named.get() || !style.icon()))
+                .then(|| label(move || name.get().unwrap_or_else(|| "-".to_owned())))
+        });
+
+    (view, shown(item, move || link.with(Option::is_some), is))
+}
+
+/// Shown while a VPN is connected, in the warning's colour, as ashell's.
+fn vpn(settings: Settings, item: &Item) -> Drawn {
+    let network = settings.network.data;
+
+    let connected = create_memo(move || {
+        network.with(|state| {
+            state.data.as_ref().is_some_and(|data| {
+                data.active_connections
+                    .iter()
+                    .any(|connection| matches!(connection, ActiveConnectionInfo::Vpn { .. }))
+            })
+        })
+    });
+
+    let view = container().child(icon(
+        Icon::Vpn,
+        icon_box::SMALL.px(),
+        look().color(|c| c.warning.text),
+    ));
+
+    (view, shown(item, move || connected.get(), |_| false))
+}
+
+fn airplane(settings: Settings, item: &Item) -> Drawn {
+    let data = settings.airplane.data;
+
+    let on = create_memo(move || settings.airplane_on());
+    let available = create_memo(move || {
+        data.with(|data| data.mode != AirplaneMode::Unavailable) || settings.airplane_changes()
+    });
+    let is = move |state: &str| match state {
+        ON => on.get(),
+        OFF => available.get() && !on.get(),
+        _ => false,
+    };
+
+    let view = container().child(icon(
+        Icon::Plane,
+        icon_box::SMALL.px(),
+        look().color(move |c| if on.get() { c.text } else { c.dim }),
+    ));
+
+    (view, shown(item, move || available.get(), is))
+}
+
 fn brightness(settings: Settings, item: &Item, style: Style) -> Drawn {
     let data = settings.brightness.data;
 
@@ -859,6 +1065,46 @@ warn_threshold = 0"#,
         assert_eq!(
             battery_level(&at(100, BatteryStatus::Full), THRESHOLDS, false),
             Charge::Normal
+        );
+    }
+
+    #[test]
+    fn the_network_shows_a_wired_connection_in_airplane_mode_or_without_wifi() {
+        let mut data = crate::modules::settings::sample::network().data.unwrap();
+
+        assert!(matches!(
+            Link::of(&data, false),
+            Some(Link::Wifi { weak: false, .. })
+        ));
+        assert_eq!(Link::of(&data, true), None);
+
+        data.active_connections.push(ActiveConnectionInfo::Wired {
+            name: "Dock".into(),
+        });
+        assert_eq!(
+            Link::of(&data, true),
+            Some(Link::Wired {
+                name: "Dock".into()
+            })
+        );
+
+        data.active_connections
+            .retain(|connection| matches!(connection, ActiveConnectionInfo::Wired { .. }));
+        data.wifi_present = false;
+        assert_eq!(
+            Link::of(&data, false),
+            Some(Link::Wired {
+                name: "Dock".into()
+            })
+        );
+
+        data.active_connections.clear();
+        assert_eq!(Link::of(&data, false), None);
+
+        data.wifi_present = true;
+        assert_eq!(
+            Link::of(&data, false),
+            Some(Link::Disconnected { wifi_on: true })
         );
     }
 

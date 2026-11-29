@@ -68,11 +68,48 @@ settings-off = Off
 settings-audio-output = Output
 settings-audio-input = Input
 settings-bluetooth-off = Bluetooth is off
-settings-bluetooth-connected = Connected
-settings-bluetooth-disconnected = Disconnected
+settings-connected = Connected
+settings-disconnected = Disconnected
+settings-wifi-secured = Secured
+settings-wifi-open = Open
+settings-wifi-share = Share
+settings-wifi-share-title = Share Wi-Fi
+settings-wifi-share-hint =
+    Scan this QR code with another device to join
+    "{ $ssid }"
+settings-wifi-share-password = Wi-Fi password:
+settings-wifi-share-open = Open network: no password required.
+settings-wifi-share-unavailable = The password for this network is not readable, so it cannot be shared.
+settings-wifi-share-unsupported = This network's authentication method cannot be shared via a QR code.
+settings-wifi-share-error = Couldn't read the Wi-Fi password.
 settings-power-profile-power-saver-description = Reduced performance and power usage
 settings-power-profile-balanced-description = Standard performance and power usage
 settings-power-profile-performance-description = High performance and power usage
+settings-wifi = Wi-Fi
+settings-wifi-off = Wi-Fi is off
+settings-wifi-no-networks = No networks found
+settings-wifi-saved = Saved
+settings-wifi-count =
+    { $count ->
+        [one] { $count } network
+       *[other] { $count } networks
+    }
+settings-wifi-password-required = Authentication required
+settings-wifi-password = Password
+settings-wifi-connect = Connect
+settings-wifi-open-network = Open network
+settings-wifi-open-network-warning =
+    "{ $ssid }" is an open network. Data sent over this connection may be visible to others.
+    Do you want to connect anyway?
+settings-wifi-connect-once = Connect only this time
+settings-cancel = Cancel
+settings-vpn = VPN
+settings-vpn-connected =
+    { $count ->
+        [one] { $count } VPN connected
+       *[other] { $count } VPNs connected
+    }
+settings-airplane = Airplane mode
 
 ## The config window
 config-settings = Settings

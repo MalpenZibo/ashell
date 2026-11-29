@@ -1,11 +1,15 @@
 //! The `settings` panel, as the prototype's: the battery and the power
 //! buttons, the levels, the toggles, and the batteries of other devices; and
-//! the pages they open: power, the outputs, the inputs, the power profiles
-//! and Bluetooth.
+//! the pages they open: power, the outputs, the inputs, the power profiles,
+//! Bluetooth, Wi-Fi and the VPNs, each of the last two in a module of its own.
+
+mod vpn;
+mod wifi;
 
 use ashell_i18n::t;
 use ashell_services::audio::Route;
 use ashell_services::bluetooth::{BluetoothCommand, BluetoothDevice, BluetoothState};
+use ashell_services::network::{AccessPointData, NetworkData};
 use ashell_services::upower::{
     BatteryData, BatteryStatus, PowerProfile, UPowerCommand, UPowerData,
 };
@@ -27,7 +31,8 @@ use styletto::{Icon, icon, look};
 use super::{Settings, Sound, items};
 use crate::command;
 use crate::modules::configurator::Shown;
-use crate::modules::{ClosePanel, Modules};
+use crate::modules::{ClosePanel, Modules, PanelRequested};
+use wifi::{Ask, Wifi};
 
 /// As the prototype's, following the density.
 pub fn width() -> f32 {
@@ -39,17 +44,25 @@ fn list_height() -> f32 {
     size::scaled(320.0)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Page {
     Main,
     Power,
     Devices(Sound),
     PowerProfiles,
     Bluetooth,
+    Wifi,
+    Password(Ask),
+    OpenNetwork(AccessPointData),
+    Share(String),
+    Vpn,
 }
 
 pub fn view(settings: Settings) -> Container {
     let stack = create_signal(vec![Page::Main]);
+    let wifi = Wifi::new(settings);
+
+    follow_password_requests(settings, stack);
 
     // At its own height while the panel grows to it: laid out at the growing
     // height, a page's list would shrink and show its scrollbar.
@@ -58,12 +71,50 @@ pub fn view(settings: Settings) -> Container {
         .height(natural())
         .padding(size::S4.px())
         .child(pages(stack, move |page| match page {
-            Page::Main => main(settings, stack),
+            Page::Main => main(settings, wifi, stack),
             Page::Power => power(settings, stack),
             Page::Devices(sound) => devices(settings, sound, stack),
             Page::PowerProfiles => power_profiles(settings, stack),
             Page::Bluetooth => bluetooth(settings, stack),
+            Page::Wifi => wifi::page(settings, wifi, stack),
+            Page::Password(ask) => wifi::password(settings, ask, stack),
+            Page::OpenNetwork(access_point) => wifi::open_network(settings, access_point, stack),
+            Page::Share(ssid) => wifi::share(settings, ssid, stack),
+            Page::Vpn => vpn::page(settings, stack),
         }))
+}
+
+/// While the panel is open, the oldest password request a daemon waits for
+/// has its page on top, and one no longer pending leaves. A panel that opened
+/// for the requests closes with them, its pages as they are.
+fn follow_password_requests(settings: Settings, stack: RwSignal<Vec<Page>>) {
+    let requests = settings.passwords.waiting;
+    let requested = expect_context::<PanelRequested>().0;
+
+    create_effect(move || {
+        requests.with(|requests| {
+            let stale = |page: &Page| {
+                !requested.get_untracked()
+                    && matches!(page, Page::Password(Ask::Daemon(request)) if !requests.contains(request))
+            };
+            let oldest = requests
+                .first()
+                .map(|request| Page::Password(Ask::Daemon(request.clone())));
+            let (any_stale, shown) = stack.with_untracked(|pages| {
+                (
+                    pages.iter().any(stale),
+                    oldest.as_ref().is_none_or(|oldest| pages.contains(oldest)),
+                )
+            });
+
+            if any_stale || !shown {
+                stack.update(|pages| {
+                    pages.retain(|page| !stale(page));
+                    pages.extend(oldest.filter(|_| !shown));
+                });
+            }
+        })
+    });
 }
 
 /// Between the main page's groups.
@@ -77,7 +128,7 @@ fn below_head() -> f32 {
     size::S4.px()
 }
 
-fn main(settings: Settings, stack: RwSignal<Vec<Page>>) -> Container {
+fn main(settings: Settings, wifi: Wifi, stack: RwSignal<Vec<Page>>) -> Container {
     let upower = settings.upower.data;
 
     let any_peripheral = create_memo(move || upower.with(|data| !data.peripherals.is_empty()));
@@ -85,7 +136,7 @@ fn main(settings: Settings, stack: RwSignal<Vec<Page>>) -> Container {
     column(sections())
         .child(header(settings, stack))
         .child(levels(settings, stack))
-        .child(tiles(settings, stack))
+        .child(tiles(settings, wifi, stack))
         .child(move || any_peripheral.get().then(|| peripherals(settings)))
 }
 
@@ -553,24 +604,37 @@ fn brightness(settings: Settings) -> Container {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Tile {
+    Wifi,
     Bluetooth,
+    Vpn,
+    Airplane,
     PowerProfile,
     IdleInhibitor,
 }
 
-/// Bluetooth, the power profile and the idle inhibitor, each while its
-/// service is there, two to a row. As ashell's, one missing leaves no gap:
-/// the next takes its place.
-fn tiles(settings: Settings, stack: RwSignal<Vec<Page>>) -> Container {
+/// Wi-Fi, Bluetooth, the VPNs, airplane mode, the power profile and the idle
+/// inhibitor, two to a row, each as ashell has it: Wi-Fi with a Wi-Fi
+/// device, the VPNs with a VPN profile, airplane mode while it can be
+/// changed, the others while their service is there. As ashell's, one
+/// missing leaves no gap: the next takes its place.
+fn tiles(settings: Settings, wifi: Wifi, stack: RwSignal<Vec<Page>>) -> Container {
+    let network = settings.network.data;
     let bluetooth = settings.bluetooth.data;
     let upower = settings.upower.data;
     let inhibited = settings.idle.inhibited;
 
     let present = create_memo(move || {
+        let network = |has: fn(&NetworkData) -> bool| {
+            network.with(|state| state.data.as_ref().is_some_and(has))
+        };
+
         [
+            network(|data| data.wifi_present).then_some(Tile::Wifi),
             bluetooth
                 .with(|data| data.state != BluetoothState::Unavailable)
                 .then_some(Tile::Bluetooth),
+            network(|data| vpn::vpns(data).next().is_some()).then_some(Tile::Vpn),
+            settings.airplane_changes().then_some(Tile::Airplane),
             upower
                 .with(|data| data.power_profile != PowerProfile::Unknown)
                 .then_some(Tile::PowerProfile),
@@ -582,7 +646,10 @@ fn tiles(settings: Settings, stack: RwSignal<Vec<Page>>) -> Container {
     });
 
     let view = move |tile| match tile {
+        Tile::Wifi => wifi::tile(settings, wifi, stack),
         Tile::Bluetooth => bluetooth_tile(settings, stack),
+        Tile::Vpn => vpn::tile(settings, stack),
+        Tile::Airplane => airplane_tile(settings),
         Tile::PowerProfile => power_profile(settings, stack),
         Tile::IdleInhibitor => idle_inhibitor(settings),
     };
@@ -827,9 +894,9 @@ fn known_device(settings: Settings, device: BluetoothDevice) -> impl Widget {
         BluetoothCommand::ConnectDevice(path)
     };
     let note = match (device.connected, device.battery) {
-        (true, Some(level)) => format!("{} · {level}%", t!("settings-bluetooth-connected")),
-        (true, None) => t!("settings-bluetooth-connected"),
-        (false, _) => t!("settings-bluetooth-disconnected"),
+        (true, Some(level)) => format!("{} · {level}%", t!("settings-connected")),
+        (true, None) => t!("settings-connected"),
+        (false, _) => t!("settings-disconnected"),
     };
 
     row(device.name)
@@ -852,6 +919,16 @@ fn nearby_device(settings: Settings, device: BluetoothDevice) -> impl Widget {
                 .commands
                 .send(BluetoothCommand::PairDevice(path.clone()))
         })
+}
+
+fn airplane_tile(settings: Settings) -> Container {
+    let on = create_memo(move || settings.airplane_on());
+
+    container().width(fill()).child(
+        tile(Icon::Plane, t!("settings-airplane"))
+            .active(on)
+            .on_toggle(move |_| settings.toggle_airplane()),
+    )
 }
 
 /// A chip for each device that reports a battery: its name and how full.

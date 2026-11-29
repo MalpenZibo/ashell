@@ -14,8 +14,8 @@ use styletto::foundations::control::Size;
 use styletto::foundations::tokens::{Space, radius, size};
 use styletto::primitives::island;
 
-use crate::config::{Background, Bar, Holds, Host, Node, Padding, Panel, Place, Position};
-use crate::modules::{ClosePanel, Modules};
+use crate::config::{Background, Bar, Holds, Host, Node, Open, Padding, Panel, Place, Position};
+use crate::modules::{ClosePanel, Modules, PanelRequested};
 
 const DETAILS_DWELL: Duration = Duration::from_millis(260);
 const ZONE_SWITCH: Duration = Duration::from_millis(90);
@@ -243,6 +243,8 @@ pub struct State {
     pub details: RwSignal<Option<(NodeId, usize)>>,
     inside: RwSignal<Option<NodeId>>,
     pending: RwSignal<Option<(TimerHandle, Plan)>>,
+    /// The panel open was opened by a module's request, not by the user.
+    requested: RwSignal<bool>,
 }
 
 impl State {
@@ -252,14 +254,14 @@ impl State {
             details: create_signal(None),
             inside: create_signal(None),
             pending: create_signal(None),
+            requested: create_signal(false),
         }
     }
 
     pub fn toggle(&self, opened: Opened) {
-        self.details.set(None);
-
         let next = (self.opened.get_untracked() != Some(opened)).then_some(opened);
-        self.opened.set(next);
+
+        self.show(next, false);
     }
 
     /// Whether a panel or the details come out of `group`, or of its zone
@@ -276,6 +278,13 @@ impl State {
 
     pub fn close(&self) {
         self.opened.set(None);
+    }
+
+    /// Shows `opened`, in place of the panel open, if any.
+    fn show(&self, opened: Option<Opened>, requested: bool) {
+        self.details.set(None);
+        self.requested.set(requested);
+        self.opened.set(opened);
     }
 
     /// On a zone with details. Its details come once the pointer stays on it.
@@ -406,6 +415,239 @@ impl State {
     }
 }
 
+/// A bar by what survives it being made again: its output and its place in
+/// the configuration.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct BarKey {
+    pub output: String,
+    pub index: usize,
+}
+
+/// The panels the bars can open, for a module to open its own from outside
+/// them and close it again. Each bar takes a seat while it lives, says what
+/// it shows, and acts on the requests made of it.
+#[derive(Clone, Copy)]
+pub struct BarPanels {
+    seats: RwSignal<Vec<Seat>>,
+    /// Where each panel was last opened.
+    last: RwSignal<HashMap<Panel, (BarKey, Opened)>>,
+    /// The last request, written always, so that one asked twice is seen
+    /// twice.
+    asked: RwSignal<Option<Request>>,
+    next: RwSignal<u64>,
+}
+
+/// A bar: each panel it can open, under each zone that opens it, and the
+/// one it shows.
+#[derive(Clone, Debug, PartialEq)]
+struct Seat {
+    bar: u64,
+    key: BarKey,
+    opens: Vec<Opened>,
+    shows: Option<Opened>,
+}
+
+impl Seat {
+    fn first(&self, panel: Panel) -> Option<PanelAt> {
+        self.opens
+            .iter()
+            .find(|opened| opened.panel == panel)
+            .map(|opened| PanelAt {
+                bar: self.bar,
+                opened: *opened,
+            })
+    }
+}
+
+/// A panel under a zone of a bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PanelAt {
+    bar: u64,
+    opened: Opened,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Request {
+    Open(PanelAt),
+    Close(PanelAt),
+}
+
+impl BarPanels {
+    pub fn new() -> Self {
+        Self {
+            seats: create_signal(Vec::new()),
+            last: create_signal(HashMap::new()),
+            asked: create_signal(None),
+            next: create_signal(0),
+        }
+    }
+
+    /// Seats a bar until its scope ends: what it shows is told, and the
+    /// requests made of it carried out on its `state`. A panel the user had
+    /// open where a request opens one comes back once that one closes.
+    fn seat(self, state: State, bar: &Bar, key: BarKey) {
+        let id = self.number();
+        let opens = opens(bar);
+        let replaced = create_signal(None::<Opened>);
+
+        self.seats.update(|seats| {
+            seats.push(Seat {
+                bar: id,
+                key: key.clone(),
+                opens,
+                shows: None,
+            })
+        });
+
+        create_effect(move || {
+            let shows = state.opened.get();
+
+            self.seats.update(|seats| {
+                if let Some(seat) = seats.iter_mut().find(|seat| seat.bar == id) {
+                    seat.shows = shows;
+                }
+            });
+            if let Some(opened) = shows {
+                self.last.update(|last| {
+                    last.insert(opened.panel, (key.clone(), opened));
+                });
+            }
+        });
+        create_effect(move || match self.asked.get() {
+            Some(Request::Open(at)) if at.bar == id => {
+                replaced.set(state.opened.get_untracked());
+                state.show(Some(at.opened), true);
+            }
+            Some(Request::Close(at)) if at.bar == id => {
+                let user = replaced.get_untracked();
+
+                replaced.set(None);
+                if state.opened.get_untracked() == Some(at.opened) {
+                    state.show(user, false);
+                }
+            }
+            _ => {}
+        });
+        on_cleanup(move || {
+            self.seats
+                .update(|seats| seats.retain(|seat| seat.bar != id))
+        });
+    }
+
+    fn number(self) -> u64 {
+        let number = self.next.get_untracked();
+        self.next.set(number + 1);
+
+        number
+    }
+
+    pub fn reachable(self, panel: Panel) -> bool {
+        self.seats.with(|seats| {
+            seats
+                .iter()
+                .any(|seat| seat.opens.iter().any(|opened| opened.panel == panel))
+        })
+    }
+
+    /// Where `panel` shows, in the first bar that shows it.
+    pub fn showing(self, panel: Panel) -> Option<PanelAt> {
+        self.seats.with(|seats| {
+            seats.iter().find_map(|seat| {
+                seat.shows
+                    .filter(|shows| shows.panel == panel)
+                    .map(|opened| PanelAt {
+                        bar: seat.bar,
+                        opened,
+                    })
+            })
+        })
+    }
+
+    pub fn seated(self, at: PanelAt) -> bool {
+        self.seats
+            .with_untracked(|seats| seats.iter().any(|seat| seat.bar == at.bar))
+    }
+
+    /// Opens `panel` and says where: where it was last opened, on the same
+    /// output and zone even if the bar was made again since, unless that bar
+    /// shows another panel; else under the first zone that opens it in the
+    /// first bar that shows none; else in place of the user's panel, which
+    /// comes back once it closes.
+    pub fn open(self, panel: Panel) -> Option<PanelAt> {
+        let last = self.last.with_untracked(|last| last.get(&panel).cloned());
+        let at = self.seats.with_untracked(|seats| {
+            let remembered = last.and_then(|(key, opened)| {
+                seats
+                    .iter()
+                    .find(|seat| seat.key == key && seat.opens.contains(&opened))
+                    .map(|seat| PanelAt {
+                        bar: seat.bar,
+                        opened,
+                    })
+            });
+            let idle = |at: &PanelAt| {
+                seats
+                    .iter()
+                    .any(|seat| seat.bar == at.bar && seat.shows.is_none())
+            };
+
+            remembered
+                .filter(idle)
+                .or_else(|| {
+                    seats
+                        .iter()
+                        .filter(|seat| seat.shows.is_none())
+                        .find_map(|seat| seat.first(panel))
+                })
+                .or(remembered)
+                .or_else(|| seats.iter().find_map(|seat| seat.first(panel)))
+        })?;
+
+        self.ask(Request::Open(at));
+        Some(at)
+    }
+
+    /// Closes the panel at `at`, if it still shows there.
+    pub fn close(self, at: PanelAt) {
+        self.ask(Request::Close(at));
+    }
+
+    fn ask(self, request: Request) {
+        self.asked.set_always(Some(request));
+    }
+}
+
+/// Each panel `bar` opens under each zone that opens it, by itself or
+/// through one of its items, in the bar's order.
+fn opens(bar: &Bar) -> Vec<Opened> {
+    let mut opens: Vec<Opened> = Vec::new();
+
+    for node in bar.nodes().into_iter().filter(|node| node.is_group()) {
+        for (zone, at) in node.zones().iter().enumerate() {
+            let items = at
+                .items
+                .iter()
+                .chain(&at.details)
+                .filter_map(|item| item.open);
+
+            for open in std::iter::once(at.open).chain(items) {
+                if let Open::Panel(panel) = open {
+                    let opened = Opened {
+                        group: node.id,
+                        zone,
+                        panel,
+                    };
+                    if !opens.contains(&opened) {
+                        opens.push(opened);
+                    }
+                }
+            }
+        }
+    }
+
+    opens
+}
+
 #[derive(Clone)]
 struct Ctx {
     state: State,
@@ -517,13 +759,14 @@ fn panel_center(zone: Rect, width: f32, (low, high): (f32, f32)) -> f32 {
         .max(low + width / 2.0)
 }
 
-pub fn view(bar: &Bar) -> Container {
-    view_with(bar, State::new())
+pub fn view(bar: &Bar, key: BarKey) -> Container {
+    view_with(bar, key, State::new())
 }
 
-fn view_with(bar: &Bar, state: State) -> Container {
+fn view_with(bar: &Bar, key: BarKey, state: State) -> Container {
     let surface = expect_context::<SurfaceHandle>();
     provide_context(ClosePanel::new(move || state.close()));
+    provide_context(PanelRequested(state.requested.read_only()));
     let open = create_memo(move || state.opened.get().is_some());
 
     let groups = placed(bar);
@@ -556,7 +799,8 @@ fn view_with(bar: &Bar, state: State) -> Container {
         reserved: reserved(bar) as f32,
     };
 
-    keyboard_follows(surface, open);
+    ctx.modules.panels().seat(state, bar, key);
+    keyboard_follows(surface, state);
 
     let backdrop = container()
         .width(fill())
@@ -818,14 +1062,17 @@ fn node_shape(content: Container, id: NodeId, wide: bool, ctx: &Ctx) -> Containe
     hosts(holder, Host::Shape(id), Outline::Shared, ctx).child(shape)
 }
 
-fn keyboard_follows(surface: SurfaceHandle, open: Memo<bool>) {
-    create_effect(move || {
-        surface.set_keyboard_interactivity(if open.get() {
-            KeyboardInteractivity::Exclusive
-        } else {
-            KeyboardInteractivity::None
-        });
+/// An open panel takes the keyboard, at once if the user opened it; one a
+/// module opened by itself only once clicked, as the user may be typing
+/// elsewhere.
+fn keyboard_follows(surface: SurfaceHandle, state: State) {
+    let interactivity = create_memo(move || match state.opened.get() {
+        Some(_) if state.requested.get() => KeyboardInteractivity::OnDemand,
+        Some(_) => KeyboardInteractivity::Exclusive,
+        None => KeyboardInteractivity::None,
     });
+
+    create_effect(move || surface.set_keyboard_interactivity(interactivity.get()));
 }
 
 #[cfg(test)]

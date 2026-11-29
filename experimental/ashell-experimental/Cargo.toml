@@ -13,10 +13,12 @@ publish = false
 anyhow = "1"
 ashell-i18n.workspace = true
 ashell-services = { workspace = true, features = [
+    "airplane",
     "audio",
     "bluetooth",
     "brightness",
     "idle_inhibitor",
+    "network",
     "privacy",
     "upower",
     "weather",
@@ -28,13 +30,16 @@ futures.workspace = true
 guido.workspace = true
 inotify = { version = "0.11", default-features = false, features = ["stream"] }
 log.workspace = true
+qrcode = { version = "0.14", default-features = false }
 serde.workspace = true
 styletto.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync"] }
 toml = { version = "0.9", features = ["preserve_order"] }
 toml_edit = "0.23"
 
 [dev-dependencies]
+# For the password request ids the tests make.
+ashell-services = { workspace = true, features = ["network", "testing"] }
 guido = { workspace = true, features = ["testing"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 webp = "0.3"

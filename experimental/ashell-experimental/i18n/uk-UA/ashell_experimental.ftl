@@ -62,11 +62,45 @@ settings-off = Вимкнено
 settings-audio-output = Вихід
 settings-audio-input = Вхід
 settings-bluetooth-off = Bluetooth вимкнено
-settings-bluetooth-connected = З'єднано
-settings-bluetooth-disconnected = Роз'єднано
+settings-connected = Підключено
+settings-disconnected = Відключено
+settings-wifi-secured = Захищена
+settings-wifi-open = Відкрита
+settings-wifi-share = Поділитися
+settings-wifi-share-title = Поділитися Wi-Fi
+settings-wifi-share-hint =
+    Відскануйте цей QR-код іншим пристроєм,
+    щоб підключитися до «{ $ssid }»
+settings-wifi-share-password = Пароль Wi-Fi:
+settings-wifi-share-open = Відкрита мережа: пароль не потрібен.
+settings-wifi-share-unavailable = Пароль цієї мережі неможливо прочитати, тому ним не можна поділитися.
+settings-wifi-share-unsupported = Спосіб автентифікації цієї мережі не можна передати через QR-код.
+settings-wifi-share-error = Не вдалося прочитати пароль Wi-Fi.
 settings-power-profile-power-saver-description = Знижена швидкодія та споживання енергії
 settings-power-profile-balanced-description = Стандартна швидкодія та споживання енергії
 settings-power-profile-performance-description = Висока швидкодія та споживання енергії
+settings-wifi = Wi-Fi
+settings-wifi-off = Wi-Fi вимкнено
+settings-wifi-no-networks = Мереж не знайдено
+settings-wifi-saved = Збережено
+settings-wifi-count =
+    { $count ->
+        [one] { $count } мережа
+        [few] { $count } мережі
+       *[other] { $count } мереж
+    }
+settings-wifi-password-required = Потрібна автентифікація
+settings-wifi-password = Пароль
+settings-wifi-connect = Підключитися
+settings-wifi-open-network = Відкрита мережа
+settings-wifi-open-network-warning =
+    Мережа «{ $ssid }» відкрита. Дані, що передаються цим з’єднанням, можуть бачити інші.
+    Усе одно підключитися?
+settings-wifi-connect-once = Підключитися лише цього разу
+settings-cancel = Скасувати
+settings-vpn = VPN
+settings-vpn-connected = Підключені VPN: { $count }
+settings-airplane = Режим польоту
 
 ## The config window
 config-settings = Налаштування

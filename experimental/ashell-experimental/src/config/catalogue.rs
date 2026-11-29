@@ -193,7 +193,7 @@ items! {
     Temperature = "temperature", Notable, System, -;
     Disk = "disk", Notable, System, -;
     Privacy = "privacy", Notable, -, Privacy;
-    Airplane = "airplane", Notable, Settings, -;
+    Airplane = "airplane", Notable, Settings, Settings;
     Dnd = "dnd", Notable, Settings, -;
     IdleInhibitor = "idle_inhibitor", Notable, Settings, Settings;
     PowerProfile = "power_profile", Notable, Settings, Settings;
@@ -201,8 +201,8 @@ items! {
     Microphone = "microphone", Notable, Settings, Settings;
     Volume = "volume", Notable, Settings, Settings;
     Brightness = "brightness", Never, Settings, Settings;
-    Network = "network", Notable, Settings, -;
-    Vpn = "vpn", Notable, Settings, -;
+    Network = "network", Notable, Settings, Settings;
+    Vpn = "vpn", Notable, Settings, Settings;
     Battery = "battery", Always, Settings, Settings;
     BatteryTime = "battery_time", Always, Settings, Settings;
     PeripheralBattery = "peripheral_battery", Notable, Settings, Settings;
