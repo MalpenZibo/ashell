@@ -46,10 +46,10 @@ pub struct PrivacyData {
 }
 
 impl PrivacyData {
-    fn new() -> Self {
+    fn new(webcam_access: i32) -> Self {
         Self {
             nodes: Vec::new(),
-            webcam_access: webcam_users(),
+            webcam_access,
             webcam_hidden: 0,
         }
     }
@@ -160,7 +160,7 @@ impl Privacy {
                 Box::new(pending::<PrivacyEvent>().boxed())
             });
 
-            let mut data = PrivacyData::new();
+            let mut data = PrivacyData::new(webcam_users().await);
             if output.send(data.clone()).await.is_err() {
                 return;
             }
@@ -438,7 +438,7 @@ fn webcam_listener() -> anyhow::Result<WebcamEvents> {
                 {
                     batch.add(open);
                 }
-                batch.users = webcam_users();
+                batch.users = webcam_users().await;
                 if Instant::now() >= deadline {
                     break;
                 }
@@ -457,7 +457,15 @@ fn webcam_listener() -> anyhow::Result<WebcamEvents> {
 
 /// Open file descriptors on any V4L2 node, counted in one pass over /proc.
 /// Processes of other users are not readable there, so they are not counted.
-fn webcam_users() -> i32 {
+/// 0 if the count fails.
+async fn webcam_users() -> i32 {
+    // The pass over /proc takes a while: keep it off the async task.
+    tokio::task::spawn_blocking(count_webcam_fds)
+        .await
+        .unwrap_or_default()
+}
+
+fn count_webcam_fds() -> i32 {
     let mut used_by = 0;
     if let Ok(entries) = fs::read_dir("/proc") {
         for entry in entries.flatten() {
