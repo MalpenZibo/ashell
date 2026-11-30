@@ -53,7 +53,7 @@ One source of colours, and the colours you want set over it:
 | `wallpaper` | Both sides worked out from an image, `"~/Pictures/wall.jpg"`. It wins over `seed`. The bar follows the image: rewritten, or a link pointed to another one, as a wallpaper changer does. |
 | `variant` | How a seed or a wallpaper spreads over the roles: `tonal-spot` (default), `vibrant`, `expressive`, `content`, `fidelity`, `neutral`, `monochrome`, `rainbow`, `fruit-salad`. |
 | `contrast` | For a seed or a wallpaper: `standard` (default), `medium`, `high`. |
-| `mode` | Which side: `auto` (default), `light`, `dark`. The bar does not read the system's preference yet, so `auto` is dark for now. |
+| `mode` | Which side: `auto` (default), `light`, `dark`. `auto` follows the desktop's preference, and turns when it does; with no preference it is dark. |
 
 Any colour of either side can be set over the source, by name, `_` for a
 space:

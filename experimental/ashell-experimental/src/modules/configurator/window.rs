@@ -83,7 +83,7 @@ pub fn spawn(
             Shown::Steps => Page::Bar,
             Shown::Settings => Page::Look,
         });
-        let drawn = create_memo(move || state.look.with(|look| look.ui(None)));
+        let drawn = create_memo(move || state.look.with(|look| look.ui()));
 
         themed(drawn, move || match shown {
             Shown::Steps => steps(state, page, close),

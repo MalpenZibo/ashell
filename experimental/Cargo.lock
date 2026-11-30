@@ -1105,12 +1105,13 @@ dependencies = [
 [[package]]
 name = "guido"
 version = "0.13.0"
-source = "git+https://github.com/MalpenZibo/guido?branch=main#5821ee1b6b9fcca43670f064f6e4337c4dea21bc"
+source = "git+https://github.com/MalpenZibo/guido?branch=main#3e454a80d44d32ba30927d747ac544d12065058c"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
  "cosmic-text",
  "etagere",
+ "futures-util",
  "glyphon",
  "guido-macros",
  "image",
@@ -1128,13 +1129,14 @@ dependencies = [
  "wayland-backend",
  "wayland-protocols",
  "wgpu",
+ "zbus",
  "zeroize",
 ]
 
 [[package]]
 name = "guido-macros"
 version = "0.13.0"
-source = "git+https://github.com/MalpenZibo/guido?branch=main#5821ee1b6b9fcca43670f064f6e4337c4dea21bc"
+source = "git+https://github.com/MalpenZibo/guido?branch=main#3e454a80d44d32ba30927d747ac544d12065058c"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3168,7 +3170,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 [[package]]
 name = "styletto"
 version = "0.1.0"
-source = "git+https://github.com/MalpenZibo/styletto?branch=main#88dc389305ffc90eedda3e5ec1efc2e4fb8caae6"
+source = "git+https://github.com/MalpenZibo/styletto?branch=main#08e19135f43e14b34e6098c9ffca43ab3e575171"
 dependencies = [
  "guido",
  "image",
@@ -3716,6 +3718,7 @@ version = "1.29.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
+ "getrandom 0.4.3",
  "js-sys",
  "serde_core",
  "wasm-bindgen",
@@ -4545,9 +4548,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "6.4.0"
+version = "6.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "970c652becf38216d39997ec1335d57bcf7fc7de8ac6447c576de5951d894ec1"
+checksum = "9a7f9f5dd97fa527c1202ba1cb35d48e07f77d4de8542317c854f7aef22b0668"
 dependencies = [
  "async-trait",
  "bitflags 2.13.2",
@@ -4573,9 +4576,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "6.4.0"
+version = "6.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ab2435eef3e274c1727af87c31da148dc6cb2c613f5eecfac33d7952cf0e6f8"
+checksum = "2f5aa7f2c4ea81b7ccfb26bafefdb4d1a44dd9d4f82c8426173a3727311743e4"
 dependencies = [
  "proc-macro2",
  "quote",
