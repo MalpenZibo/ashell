@@ -9,8 +9,9 @@ use styletto::{centered_row, foundations::motion};
 
 use super::items::{self, Opens};
 use super::{
-    Ctx, GROUP, Host, NodeId, Opened, Outline, Placed, Refs, State, at_rest, group_height,
-    host_rect, hosting, hosting_details, hung_at, panel_view, panel_width, panel_x, placeholder,
+    Ctx, GROUP, Host, NodeId, Opened, Outline, Placed, Refs, State, at_rest, group_corners,
+    group_height, host_rect, hosting, hosting_details, hung_at, panel_view, panel_width, panel_x,
+    placeholder,
 };
 use crate::config::{Node, Open, Panel, Panels, Place, Position};
 use crate::modules::Modules;
@@ -273,7 +274,7 @@ pub(super) fn split_details(
                 .entering_from(Length::exact(0.0))
                 .exiting_to(Length::exact(0.0)),
         )
-        .corners(radius::pill(group_height()))
+        .corners(group_corners())
         .layout(ZStack::new().align(Alignment::CENTER))
         .takes_input(true)
         .translate(
@@ -328,7 +329,7 @@ fn shape(group: &Rc<Node>, shown: Memo<Shown>, ctx: &Ctx) -> Container {
 
     if group.shape {
         island(shown, content, move || match shown.get() {
-            Shown::Rest if details_here.get().is_none() => radius::pill(group_height()),
+            Shown::Rest if details_here.get().is_none() => group_corners(),
             _ => radius::LARGE.corners(),
         })
         .width(natural().transition(motion::spring()))
