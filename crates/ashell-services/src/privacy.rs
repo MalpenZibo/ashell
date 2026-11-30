@@ -14,11 +14,13 @@ use std::{
 };
 use tokio::{
     sync::mpsc::{UnboundedReceiver, unbounded_channel},
-    time::{Instant, sleep_until},
+    time::{Instant, sleep_until, timeout},
 };
 
 const DEV_DIR: &str = "/dev";
-const WEBCAM_EVENT_BATCH: usize = 1024;
+/// Webcam events closer together than this are handled as one batch.
+const WEBCAM_QUIET: Duration = Duration::from_millis(50);
+const WEBCAM_BATCH_MAX: Duration = Duration::from_secs(1);
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -36,7 +38,11 @@ pub struct ApplicationNode {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PrivacyData {
     nodes: Vec<ApplicationNode>,
+    /// Open file descriptors on the video nodes that /proc shows.
     webcam_access: i32,
+    /// Opens that /proc doesn't show (another user's process), known only
+    /// from their events.
+    webcam_hidden: i32,
 }
 
 impl PrivacyData {
@@ -44,11 +50,12 @@ impl PrivacyData {
         Self {
             nodes: Vec::new(),
             webcam_access: webcam_users(),
+            webcam_hidden: 0,
         }
     }
 
     pub fn no_access(&self) -> bool {
-        self.nodes.is_empty() && self.webcam_access == 0
+        self.nodes.is_empty() && !self.webcam_access()
     }
 
     pub fn microphone_access(&self) -> bool {
@@ -56,7 +63,7 @@ impl PrivacyData {
     }
 
     pub fn webcam_access(&self) -> bool {
-        self.webcam_access > 0
+        self.webcam_access + self.webcam_hidden > 0
     }
 
     pub fn screenshare_access(&self) -> bool {
@@ -78,18 +85,30 @@ impl PrivacyData {
             PrivacyEvent::RemoveNode(id) => {
                 self.nodes.retain(|n| n.id != id);
             }
-            // Recount instead of +1/-1: inotify merges identical back-to-back
-            // events, so a burst of probes can lose a close and leave the count stuck.
-            // An open counts at least 1 so a probe by root (hidden in /proc) still shows.
-            PrivacyEvent::WebcamOpen => {
-                self.webcam_access = i32::max(webcam_users(), 1);
-                debug!("Webcam opened {}", self.webcam_access);
-            }
-            PrivacyEvent::WebcamClose => {
-                self.webcam_access = webcam_users();
-                debug!("Webcam closed {}", self.webcam_access);
+            PrivacyEvent::Webcam(batch) => {
+                self.webcam_batch(batch);
+                debug!(
+                    "Webcam users: {} visible, {} hidden",
+                    self.webcam_access, self.webcam_hidden
+                );
             }
         }
+    }
+
+    /// The count comes from /proc, not from adding up events: inotify merges
+    /// identical back-to-back events, so a burst of probes can lose a close
+    /// and leave a counter stuck above 0.
+    ///
+    /// Events only tell about the opens /proc hides: what they add up to,
+    /// minus what /proc shows, is hidden. That sum can't be trusted when
+    /// events were merged, so the hidden count grows only on an open that
+    /// came alone.
+    fn webcam_batch(&mut self, batch: WebcamBatch) {
+        let expected = self.webcam_access + self.webcam_hidden + batch.opens - batch.closes;
+        let lone_open = batch.opens == 1 && batch.closes == 0;
+        self.webcam_hidden =
+            (expected - batch.users).clamp(0, self.webcam_hidden + i32::from(lone_open));
+        self.webcam_access = batch.users;
     }
 }
 
@@ -97,8 +116,26 @@ impl PrivacyData {
 enum PrivacyEvent {
     AddNode(ApplicationNode),
     RemoveNode(u32),
-    WebcamOpen,
-    WebcamClose,
+    Webcam(WebcamBatch),
+}
+
+/// Webcam events that arrived together, and the users /proc showed once
+/// they were over.
+#[derive(Debug, Clone, Copy, Default)]
+struct WebcamBatch {
+    opens: i32,
+    closes: i32,
+    users: i32,
+}
+
+impl WebcamBatch {
+    fn add(&mut self, open: bool) {
+        if open {
+            self.opens += 1;
+        } else {
+            self.closes += 1;
+        }
+    }
 }
 
 type WebcamEvents = Box<dyn Stream<Item = PrivacyEvent> + Unpin + Send>;
@@ -354,44 +391,67 @@ fn webcam_listener() -> anyhow::Result<WebcamEvents> {
     let dev_wd = watches.add(DEV_DIR, WatchMask::CREATE | WatchMask::ATTRIB)?;
 
     let buffer = [0; 1024];
-    Ok(Box::new(
-        inotify
-            .into_event_stream(buffer)?
-            .filter_map(move |event| {
-                let result = match event {
-                    Ok(event) => {
-                        debug!("Webcam event: {event:?}");
-                        if event.wd == dev_wd {
-                            if let Some(name) = event.name.as_ref()
-                                && name.to_string_lossy().starts_with("video")
-                            {
-                                let path = Path::new(DEV_DIR).join(name);
-                                // Expected to fail until udev grants access.
-                                if let Err(err) = watches.add(&path, webcam_watch_mask()) {
-                                    debug!("Not watching {} yet: {err}", path.display());
-                                }
-                            }
-                            None
-                        } else if event.mask.contains(EventMask::OPEN) {
-                            Some(PrivacyEvent::WebcamOpen)
-                        } else if event
-                            .mask
-                            .intersects(EventMask::CLOSE_WRITE | EventMask::CLOSE_NOWRITE)
+    // true for an open, false for a close
+    let opens = inotify
+        .into_event_stream(buffer)?
+        .filter_map(move |event| {
+            let result = match event {
+                Ok(event) => {
+                    debug!("Webcam event: {event:?}");
+                    if event.wd == dev_wd {
+                        if let Some(name) = event.name.as_ref()
+                            && name.to_string_lossy().starts_with("video")
                         {
-                            Some(PrivacyEvent::WebcamClose)
-                        } else {
-                            None
+                            let path = Path::new(DEV_DIR).join(name);
+                            // Expected to fail until udev grants access.
+                            if let Err(err) = watches.add(&path, webcam_watch_mask()) {
+                                debug!("Not watching {} yet: {err}", path.display());
+                            }
                         }
+                        None
+                    } else if event.mask.contains(EventMask::OPEN) {
+                        Some(true)
+                    } else if event
+                        .mask
+                        .intersects(EventMask::CLOSE_WRITE | EventMask::CLOSE_NOWRITE)
+                    {
+                        Some(false)
+                    } else {
+                        None
                     }
-                    _ => None,
-                };
-                async move { result }
-            })
-            // Every event costs a pass over /proc: a burst of queued events
-            // collapses into its last one, which says where the burst ended.
-            .ready_chunks(WEBCAM_EVENT_BATCH)
-            .filter_map(|events| async move { events.into_iter().last() })
-            .boxed(),
+                }
+                _ => None,
+            };
+            async move { result }
+        })
+        .boxed();
+
+    Ok(Box::new(
+        futures::stream::unfold(opens, |mut opens| async move {
+            let mut batch = WebcamBatch::default();
+            batch.add(opens.next().await?);
+            // Events that never pause must not hold the update back for good.
+            let deadline = Instant::now() + WEBCAM_BATCH_MAX;
+            loop {
+                while Instant::now() < deadline
+                    && let Ok(Some(open)) = timeout(WEBCAM_QUIET, opens.next()).await
+                {
+                    batch.add(open);
+                }
+                batch.users = webcam_users();
+                if Instant::now() >= deadline {
+                    break;
+                }
+                // An event from during the count may or may not be in it:
+                // take it into the batch and count again.
+                match opens.next().now_or_never() {
+                    Some(Some(open)) => batch.add(open),
+                    _ => break,
+                }
+            }
+            Some((PrivacyEvent::Webcam(batch), opens))
+        })
+        .boxed(),
     ))
 }
 
@@ -415,4 +475,69 @@ fn webcam_users() -> i32 {
     }
 
     used_by
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn data(visible: i32, hidden: i32) -> PrivacyData {
+        PrivacyData {
+            nodes: Vec::new(),
+            webcam_access: visible,
+            webcam_hidden: hidden,
+        }
+    }
+
+    fn batch(opens: i32, closes: i32, users: i32) -> WebcamBatch {
+        WebcamBatch {
+            opens,
+            closes,
+            users,
+        }
+    }
+
+    #[test]
+    fn a_visible_user_is_counted_from_proc() {
+        let mut data = data(0, 0);
+        data.webcam_batch(batch(1, 0, 1));
+        assert_eq!(data, self::data(1, 0));
+        data.webcam_batch(batch(0, 1, 0));
+        assert!(!data.webcam_access());
+    }
+
+    #[test]
+    fn a_burst_with_merged_closes_ends_unused() {
+        let mut data = data(0, 0);
+        data.webcam_batch(batch(5, 3, 0));
+        assert!(!data.webcam_access());
+    }
+
+    #[test]
+    fn a_lone_open_proc_does_not_show_is_hidden_until_its_close() {
+        let mut data = data(0, 0);
+        data.webcam_batch(batch(1, 0, 0));
+        assert_eq!(data, self::data(0, 1));
+        data.webcam_batch(batch(0, 1, 0));
+        assert!(!data.webcam_access());
+    }
+
+    #[test]
+    fn a_hidden_user_survives_the_probes_of_others() {
+        let mut data = data(0, 1);
+        data.webcam_batch(batch(1, 1, 0));
+        data.webcam_batch(batch(4, 2, 0));
+        assert_eq!(data, self::data(0, 1));
+        // a visible user comes and goes
+        data.webcam_batch(batch(1, 0, 1));
+        data.webcam_batch(batch(0, 1, 0));
+        assert_eq!(data, self::data(0, 1));
+    }
+
+    #[test]
+    fn a_hidden_close_among_other_events_is_seen() {
+        let mut data = data(1, 1);
+        data.webcam_batch(batch(1, 2, 1));
+        assert_eq!(data, self::data(1, 0));
+    }
 }
