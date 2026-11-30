@@ -18,6 +18,7 @@ use tokio::{
 };
 
 const DEV_DIR: &str = "/dev";
+const WEBCAM_EVENT_BATCH: usize = 1024;
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -42,10 +43,7 @@ impl PrivacyData {
     fn new() -> Self {
         Self {
             nodes: Vec::new(),
-            webcam_access: webcam_device_paths()
-                .iter()
-                .map(|p| is_device_in_use(p))
-                .sum(),
+            webcam_access: webcam_users(),
         }
     }
 
@@ -80,12 +78,15 @@ impl PrivacyData {
             PrivacyEvent::RemoveNode(id) => {
                 self.nodes.retain(|n| n.id != id);
             }
+            // Recount instead of +1/-1: inotify merges identical back-to-back
+            // events, so a burst of probes can lose a close and leave the count stuck.
+            // An open counts at least 1 so a probe by root (hidden in /proc) still shows.
             PrivacyEvent::WebcamOpen => {
-                self.webcam_access += 1;
+                self.webcam_access = i32::max(webcam_users(), 1);
                 debug!("Webcam opened {}", self.webcam_access);
             }
             PrivacyEvent::WebcamClose => {
-                self.webcam_access = i32::max(self.webcam_access - 1, 0);
+                self.webcam_access = webcam_users();
                 debug!("Webcam closed {}", self.webcam_access);
             }
         }
@@ -321,11 +322,18 @@ fn webcam_device_paths() -> Vec<PathBuf> {
         .map(|entries| {
             entries
                 .flatten()
-                .filter(|e| e.file_name().to_string_lossy().starts_with("video"))
                 .map(|e| e.path())
+                .filter(|p| is_webcam_device(p))
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn is_webcam_device(path: &Path) -> bool {
+    path.parent() == Some(Path::new(DEV_DIR))
+        && path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("video"))
 }
 
 fn webcam_watch_mask() -> WatchMask {
@@ -379,26 +387,25 @@ fn webcam_listener() -> anyhow::Result<WebcamEvents> {
                 };
                 async move { result }
             })
+            // Every event costs a pass over /proc: a burst of queued events
+            // collapses into its last one, which says where the burst ended.
+            .ready_chunks(WEBCAM_EVENT_BATCH)
+            .filter_map(|events| async move { events.into_iter().last() })
             .boxed(),
     ))
 }
 
-fn is_device_in_use(target: &Path) -> i32 {
+/// Open file descriptors on any V4L2 node, counted in one pass over /proc.
+/// Processes of other users are not readable there, so they are not counted.
+fn webcam_users() -> i32 {
     let mut used_by = 0;
     if let Ok(entries) = fs::read_dir("/proc") {
         for entry in entries.flatten() {
-            let pid_path = entry.path();
-
-            // Skip non-numeric directories (not process folders)
-            if !pid_path.join("fd").exists() {
-                continue;
-            }
-
-            // Check file descriptors in each process folder
-            if let Ok(fd_entries) = fs::read_dir(pid_path.join("fd")) {
+            // Entries that aren't processes have no fd directory
+            if let Ok(fd_entries) = fs::read_dir(entry.path().join("fd")) {
                 for fd_entry in fd_entries.flatten() {
                     if let Ok(link_path) = fs::read_link(fd_entry.path())
-                        && link_path == target
+                        && is_webcam_device(&link_path)
                     {
                         used_by += 1;
                     }
