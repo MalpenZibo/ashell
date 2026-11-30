@@ -88,7 +88,7 @@ config-look-about = The colours, the shapes and the fonts. This window and the b
 config-back = Back
 config-next = Next
 config-done = Done
-config-own = Your config is written by hand: a layout would replace it. The site's examples have them.
+config-own = Your bar is written by hand. Choosing a layout keeps it aside, and Custom brings it back.
 config-group-layout = Layout
 config-group-edge = Edge
 config-group-theme = Theme
@@ -102,6 +102,8 @@ config-layout-floating = Floating bar
 config-layout-floating-about = One island as long as the bar
 config-layout-morph = Morphing island
 config-layout-morph-about = One island that turns into its panels
+config-layout-custom = Custom
+config-layout-custom-about = Your bar, written by hand
 config-no-main-bar = the config has no [bar.main] to move
 config-look-not-imported = it is there already, and the config does not import it
 
