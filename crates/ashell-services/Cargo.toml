@@ -67,6 +67,7 @@ privacy = [
     "dep:log",
     "dep:pipewire",
     "dep:tokio",
+    "tokio/rt",
     "tokio/sync",
     "tokio/time",
 ]
