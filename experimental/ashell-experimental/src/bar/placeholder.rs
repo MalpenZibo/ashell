@@ -1,5 +1,5 @@
 use guido::prelude::*;
-use styletto::components::button::{pill, pill_text};
+use styletto::components::button::pill;
 use styletto::foundations::control::Size;
 use styletto::foundations::tokens::{radius, size};
 use styletto::look;
@@ -11,8 +11,8 @@ pub fn panel_width() -> f32 {
     size::scaled(size::S100.px())
 }
 
-pub fn zone<F: Fn() + 'static>(name: &str, click: F) -> impl Widget + use<F> {
-    pill().on_click(click).child(pill_text(name.to_string()))
+pub fn zone(name: &str, click: Option<Callback>) -> impl Widget + use<> {
+    pill().on_click(click).label(name.to_string())
 }
 
 pub fn panel(panel: Panel) -> Container {

@@ -46,9 +46,15 @@ pub struct PrivacyData {
 
 impl PrivacyData {
     fn new(webcam_access: i32) -> Self {
+        Self::with(Vec::new(), webcam_access)
+    }
+
+    /// The streams `nodes` capturing, and `webcam_users` handles open on the
+    /// webcams.
+    pub fn with(nodes: Vec<ApplicationNode>, webcam_users: i32) -> Self {
         Self {
-            nodes: Vec::new(),
-            webcam_access,
+            nodes,
+            webcam_access: webcam_users,
             webcam_hidden: 0,
         }
     }

@@ -6,6 +6,7 @@
 //! exists, its table to [`Configs`], and its state to [`Modules`].
 
 pub mod configurator;
+pub mod privacy;
 pub mod settings;
 pub mod tempo;
 
@@ -16,6 +17,7 @@ use toml::Table;
 
 use crate::config::{Config, Gestures, Item, ItemId, Panel};
 use configurator::Configurator;
+use privacy::Privacy;
 use settings::{Settings, SettingsConfig};
 use tempo::{Tempo, TempoConfig};
 
@@ -23,16 +25,23 @@ use tempo::{Tempo, TempoConfig};
 pub enum ModuleId {
     Tempo,
     Settings,
+    Privacy,
     Config,
 }
 
 impl ModuleId {
-    pub const ALL: [ModuleId; 3] = [ModuleId::Tempo, ModuleId::Settings, ModuleId::Config];
+    pub const ALL: [ModuleId; 4] = [
+        ModuleId::Tempo,
+        ModuleId::Settings,
+        ModuleId::Privacy,
+        ModuleId::Config,
+    ];
 
     pub fn spec(self) -> &'static Spec {
         match self {
             ModuleId::Tempo => &tempo::SPEC,
             ModuleId::Settings => &settings::SPEC,
+            ModuleId::Privacy => &privacy::SPEC,
             ModuleId::Config => &configurator::SPEC,
         }
     }
@@ -126,7 +135,7 @@ impl Configs {
                 self.settings = config;
                 problems
             }
-            ModuleId::Config => unknown_keys(module, table),
+            ModuleId::Privacy | ModuleId::Config => unknown_keys(module, table),
         }
     }
 }
@@ -224,6 +233,7 @@ pub fn shown(
 pub struct Modules {
     tempo: Tempo,
     settings: Settings,
+    privacy: Privacy,
     configurator: Configurator,
 }
 
@@ -236,6 +246,7 @@ impl Modules {
             settings: Settings::new(create_memo(move || {
                 config.with(|c| c.modules.settings.clone())
             })),
+            privacy: Privacy::new(),
             configurator: Configurator::new(config),
         }
     }
@@ -252,7 +263,17 @@ impl Modules {
             settings: settings::sample::settings(create_memo(move || {
                 config.with(|c| c.modules.settings.clone())
             })),
+            privacy: Privacy::fixed(Default::default()),
             configurator: Configurator::new(config),
+        }
+    }
+
+    /// These, with the screen shared, the camera and the microphone in use.
+    #[cfg(test)]
+    pub fn privacy_in_use(self) -> Self {
+        Self {
+            privacy: Privacy::in_use(),
+            ..self
         }
     }
 
@@ -266,6 +287,7 @@ impl Modules {
         match item.id.module()? {
             ModuleId::Tempo => Some(self.tempo.item(item)),
             ModuleId::Settings => Some(self.settings.item(item)),
+            ModuleId::Privacy => Some(self.privacy.item(item)),
             ModuleId::Config => Some(self.configurator.item(item)),
         }
     }
@@ -275,7 +297,7 @@ impl Modules {
         match panel.module()? {
             ModuleId::Tempo => Some(self.tempo.panel(panel)),
             ModuleId::Settings => Some(self.settings.panel(panel)),
-            ModuleId::Config => None,
+            ModuleId::Privacy | ModuleId::Config => None,
         }
     }
 }

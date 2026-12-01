@@ -7,12 +7,11 @@ use std::rc::Rc;
 use guido::prelude::*;
 use guido::widgets::SCROLL_PIXELS_PER_LINE;
 use styletto::centered_row;
-use styletto::components::button::{pill, pill_text};
-use styletto::foundations::control::Size;
+use styletto::components::button::pill;
 use styletto::foundations::tokens::size;
 
 use crate::command;
-use crate::config::{Action, Item, Open};
+use crate::config::{Action, Item, Open, Zone};
 use crate::modules::{ItemView, Modules};
 
 /// Opens what an item or a zone opens: a panel under the zone the item is
@@ -20,17 +19,51 @@ use crate::modules::{ItemView, Modules};
 pub(super) type Opens = Rc<dyn Fn(Open)>;
 
 /// The zone's resting row, its items drawn by their modules, or `None` while
-/// no module draws any of them: the zone is then its placeholder.
+/// no module draws any of them: the zone is then its placeholder. One that
+/// opens nothing takes no room while none of its items shows; one that opens
+/// a panel stays, so the panel can always be reached.
 pub(super) fn zone(
     items: &[Item],
     open: Open,
     modules: Modules,
     opens: Opens,
-    click: impl Fn() + 'static,
+    click: Option<Callback>,
 ) -> Option<Container> {
-    let (items, drawn) = row(items, open, modules, opens);
+    let (items, shown) = row(items, open, modules, opens);
 
-    drawn.then(|| container().child(pill().on_click(click).children(items)))
+    if shown.is_empty() {
+        return None;
+    }
+
+    let zone = container();
+    let zone = if click.is_some() {
+        zone
+    } else {
+        zone.visible(create_memo(move || shown.iter().any(|shown| shown.get())))
+    };
+
+    Some(zone.child(pill().on_click(click).children(items)))
+}
+
+/// Whether a group of `zones` shows anything, as [`zone`] hides them: `None`
+/// while one of them always does, opening a panel or being a placeholder.
+pub(super) fn shows(zones: &[Zone], modules: Modules) -> Option<Memo<bool>> {
+    let mut shown = Vec::new();
+
+    for zone in zones {
+        let drawn: Vec<_> = zone
+            .items
+            .iter()
+            .filter_map(|item| modules.item(item))
+            .map(|view| view.shown)
+            .collect();
+        if zone.open != Open::Nothing || drawn.is_empty() {
+            return None;
+        }
+        shown.extend(drawn);
+    }
+
+    Some(create_memo(move || shown.iter().any(|shown| shown.get())))
 }
 
 /// A zone's details: its items, as [`row`] has them.
@@ -40,15 +73,24 @@ pub(super) fn details(items: &[Item], open: Open, modules: Modules, opens: Opens
         .children(row(items, open, modules, opens).0)
 }
 
-/// The items the modules draw, and whether there is any. While there is
-/// none, a placeholder for each item; once there is one, those no module
-/// draws yet are left out, so a zone being built shows only what is done.
-fn row(items: &[Item], open: Open, modules: Modules, opens: Opens) -> (Vec<Container>, bool) {
+/// The items the modules draw, and whether each shows. While there is none,
+/// a placeholder for each item; once there is one, those no module draws yet
+/// are left out, so a zone being built shows only what is done.
+fn row(
+    items: &[Item],
+    open: Open,
+    modules: Modules,
+    opens: Opens,
+) -> (Vec<Container>, Vec<Memo<bool>>) {
     let views: Vec<_> = items
         .iter()
         .map(|item| (item, modules.item(item)))
         .collect();
-    let any_drawn = views.iter().any(|(_, view)| view.is_some());
+    let shown: Vec<Memo<bool>> = views
+        .iter()
+        .filter_map(|(_, view)| view.as_ref().map(|view| view.shown))
+        .collect();
+    let any_drawn = !shown.is_empty();
 
     let row = views
         .into_iter()
@@ -58,26 +100,20 @@ fn row(items: &[Item], open: Open, modules: Modules, opens: Opens) -> (Vec<Conta
         })
         .collect();
 
-    (row, any_drawn)
+    (row, shown)
 }
 
-/// An item no module draws yet: its name where a pill's text would be, but
-/// no pill of its own, so the zone round it is the one thing hovered. A
-/// click on it opens its own panel, as the item will.
+/// An item no module draws yet: its name in a pill, pressed only when it
+/// opens a panel of its own, as the item will.
 fn placeholder(item: &Item, zone_open: Open, opens: Opens) -> Container {
-    let size = Size::Sm;
-    let view = container()
-        .height(size.height())
-        .padding([0.0, size.inline()])
-        .layout(centered_row(size.gap()))
-        .child(pill_text(item.id.name().to_string()));
-
-    match item.open {
+    let click = match item.open {
         Some(open) if open != zone_open && open != Open::Nothing => {
-            view.on_click(move || opens(open))
+            Some(Callback::new(move || opens(open)))
         }
-        _ => view,
-    }
+        _ => None,
+    };
+
+    container().child(pill().on_click(click).label(item.id.name().to_string()))
 }
 
 fn drawn(item: &Item, view: ItemView, zone_open: Open, opens: Opens) -> Container {

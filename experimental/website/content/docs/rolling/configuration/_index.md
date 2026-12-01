@@ -109,6 +109,8 @@ bar                  an edge of the screen: where, and how things open
 - [Settings](@/docs/rolling/configuration/settings.md): the batteries, the
   power profile, Bluetooth, the idle inhibitor, the brightness and the
   volume, and the settings panel.
+- [Privacy](@/docs/rolling/configuration/privacy.md): the screen, the camera
+  and the microphone in use.
 
 ## Options flow down
 

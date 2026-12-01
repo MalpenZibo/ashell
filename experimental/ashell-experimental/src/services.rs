@@ -6,6 +6,7 @@ use std::future::Future;
 use ashell_services::audio::{Audio, AudioCommand, AudioData};
 use ashell_services::bluetooth::{Bluetooth, BluetoothCommand, BluetoothData};
 use ashell_services::brightness::{Brightness, BrightnessCommand, BrightnessData};
+use ashell_services::privacy::{Privacy, PrivacyData};
 use ashell_services::upower::{UPower, UPowerCommand, UPowerData};
 use futures::stream::{FuturesUnordered, Stream, StreamExt};
 use guido::prelude::*;
@@ -67,6 +68,24 @@ impl Backend for Audio {
 
     async fn execute(&self, command: AudioCommand) -> anyhow::Result<()> {
         Audio::execute(self, command)
+    }
+}
+
+/// It only reports: nothing is asked of it.
+impl Backend for Privacy {
+    type Data = PrivacyData;
+    type Command = std::convert::Infallible;
+
+    async fn connect() -> anyhow::Result<Self> {
+        Privacy::connect().await
+    }
+
+    fn updates(&self) -> impl Stream<Item = PrivacyData> + Send + 'static {
+        Privacy::updates(self)
+    }
+
+    async fn execute(&self, command: Self::Command) -> anyhow::Result<()> {
+        match command {}
     }
 }
 

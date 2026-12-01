@@ -17,6 +17,7 @@ ashell-services = { workspace = true, features = [
     "bluetooth",
     "brightness",
     "idle_inhibitor",
+    "privacy",
     "upower",
     "weather",
 ] }
