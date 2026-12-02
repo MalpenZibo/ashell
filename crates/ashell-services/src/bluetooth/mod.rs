@@ -54,6 +54,7 @@ impl Default for BluetoothData {
 #[derive(Debug, Clone)]
 pub enum BluetoothCommand {
     Toggle,
+    SetPowered(bool),
     StartDiscovery,
     PairDevice(OwnedObjectPath),
     ConnectDevice(OwnedObjectPath),
@@ -166,6 +167,7 @@ impl Bluetooth {
                 BluetoothState::Active => bluetooth.set_powered(false).await?,
                 BluetoothState::Inactive => bluetooth.set_powered(true).await?,
             },
+            BluetoothCommand::SetPowered(powered) => bluetooth.set_powered(powered).await?,
             BluetoothCommand::StartDiscovery => {
                 bluetooth.start_discovery().await?;
                 tokio::time::sleep(DISCOVERY_DURATION).await;

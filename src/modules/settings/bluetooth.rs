@@ -74,6 +74,30 @@ impl BluetoothSettings {
         }
     }
 
+    /// Whether Bluetooth is on, `None` without an adapter.
+    pub fn powered(&self) -> Option<bool> {
+        match self.service.as_ref()?.state {
+            BluetoothState::Unavailable => None,
+            BluetoothState::Active => Some(true),
+            BluetoothState::Inactive => Some(false),
+        }
+    }
+
+    /// Turns Bluetooth on or off, `None` when it already is or there's no
+    /// adapter.
+    pub fn set_powered(&mut self, powered: bool) -> Option<Task<Message>> {
+        if self.powered()? == powered {
+            return None;
+        }
+
+        let service = self.service.as_mut()?;
+        Some(
+            service
+                .command(BluetoothCommand::SetPowered(powered))
+                .map(Message::Event),
+        )
+    }
+
     pub fn update(&mut self, message: Message) -> Action {
         match message {
             Message::Event(event) => match event {
