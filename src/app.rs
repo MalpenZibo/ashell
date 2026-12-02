@@ -1,5 +1,5 @@
 use crate::{
-    components::{Centerbox, menu::MenuType},
+    components::{ButtonUIRef, Centerbox, menu::MenuType},
     config::{self, BarSurface, Config, ModuleName, Modules, Surface, WorkspaceIndicatorFormat},
     get_log_spec,
     ipc::{IpcCommand, IpcEvent},
@@ -13,7 +13,7 @@ use crate::{
         minimap::Minimap,
         notifications::Notifications,
         privacy::Privacy,
-        settings::{self, Settings},
+        settings::{self, PasswordDialog, Settings},
         system_info::SystemInfo,
         tempo::Tempo,
         tray::TrayModule,
@@ -23,7 +23,11 @@ use crate::{
     },
     osd::{self, Osd},
     outputs::{HasOutput, Outputs},
-    services::{ReadOnlyService, xdg_icons},
+    services::{
+        ReadOnlyService,
+        network::{PasswordReply, PasswordRequestId},
+        xdg_icons,
+    },
     theme::{AshellTheme, BarLayout, Paint, backdrop_color, darken_color, init_theme, use_theme},
 };
 use ashell_i18n::{Localizer, init_localizer};
@@ -40,6 +44,20 @@ use std::{collections::HashMap, path::PathBuf};
 
 const OSD_WIDTH: u32 = 250;
 const OSD_HEIGHT: u32 = 64;
+
+/// Where the settings button likely is, before it was ever pressed: the menu
+/// opens at the left edge for a module on the left, the right edge otherwise.
+fn settings_button_guess(modules: &Modules) -> ButtonUIRef {
+    let left = modules
+        .left
+        .iter()
+        .any(|module| module.contains(&ModuleName::Settings));
+
+    ButtonUIRef {
+        position: iced::Point::new(if left { 0.0 } else { f32::MAX }, 0.0),
+        viewport: (0.0, 0.0),
+    }
+}
 
 fn resolve_localizer(config: &Config) -> Localizer {
     Localizer::resolve(
@@ -77,6 +95,12 @@ pub struct App {
     pub media_player: MediaPlayer,
     pub notifications: Notifications,
     pub osd: Osd,
+    /// Where the settings menu was last opened from, to show a password
+    /// request there.
+    settings_menu_anchor: Option<(SurfaceId, ButtonUIRef)>,
+    /// The open settings menu was opened for a password request: it closes
+    /// once the request ends.
+    settings_menu_for_request: bool,
 }
 
 mod message;
@@ -149,6 +173,8 @@ impl App {
                     notifications,
                     media_player: MediaPlayer::new(config.media_player),
                     osd: Osd::new(config.osd),
+                    settings_menu_anchor: None,
+                    settings_menu_for_request: false,
                 },
                 warm_icons,
             )
@@ -237,6 +263,7 @@ impl App {
             .update(modules::settings::Message::ConfigReloaded(Box::new(
                 config.settings,
             )));
+        let password_task = self.sync_password_request(false);
         self.media_player
             .update(modules::media_player::Message::ConfigReloaded(
                 config.media_player,
@@ -252,7 +279,116 @@ impl App {
             .update(modules::tray::Message::ConfigReloaded(config.tray));
         self.osd.update(osd::Message::ConfigReloaded(config.osd));
 
-        Task::batch([close_custom_tooltips, workspaces_task, notifications_task])
+        Task::batch([
+            close_custom_tooltips,
+            workspaces_task,
+            notifications_task,
+            password_task,
+        ])
+    }
+
+    /// Shows the password request the settings module has now, or ends the
+    /// password dialog: the one of a request no longer pending, or the one the
+    /// user just closed when `dialog_closed`.
+    fn sync_password_request(&mut self, dialog_closed: bool) -> Task<Message> {
+        let menu = self.outputs.open_menu_of_type(&MenuType::Settings);
+        match self.settings.sync_password_request(menu.is_some()) {
+            PasswordDialog::Shown => match menu {
+                Some(menu) => self.focus_password_request(menu),
+                None => self.open_settings_for_password_request(),
+            },
+            PasswordDialog::Closed => self.password_dialog_closed(menu),
+            PasswordDialog::Unchanged if dialog_closed => self.password_dialog_closed(menu),
+            PasswordDialog::Unchanged => Task::none(),
+        }
+    }
+
+    /// Gives the settings menu `menu` the keyboard and focuses the password
+    /// input. The focus waits for the next update: widget operations run
+    /// before the surfaces requested in the same update exist.
+    fn focus_password_request(&self, menu: SurfaceId) -> Task<Message> {
+        Task::batch(vec![
+            self.outputs.request_keyboard(menu),
+            Task::perform(tokio::task::yield_now(), |()| {
+                Message::Settings(modules::settings::Message::FocusPasswordInput)
+            }),
+        ])
+    }
+
+    /// Closes the settings menu `menu` if it was opened for the request that
+    /// ended. Otherwise releases its keyboard, unless Escape needs it.
+    fn password_dialog_closed(&mut self, menu: Option<SurfaceId>) -> Task<Message> {
+        let for_request = std::mem::take(&mut self.settings_menu_for_request);
+        let enable_esc_key = self.general_config.enable_esc_key;
+        match menu {
+            Some(menu) if for_request => self.outputs.close_menu(menu, None, enable_esc_key),
+            Some(menu) if !enable_esc_key => self.outputs.release_keyboard(menu),
+            _ => Task::none(),
+        }
+    }
+
+    /// Opens the settings menu on the password dialog: where it was last
+    /// opened, or else on the first bar. With the bar hidden or no bar at all,
+    /// the requests are left to other agents.
+    fn open_settings_for_password_request(&mut self) -> Task<Message> {
+        if !self.outputs.bar_is_shown() {
+            info!("The bar is hidden, leaving the Wi-Fi password requests to other agents");
+            self.settings.decline_password_requests();
+            return Task::none();
+        }
+
+        let anchor = self
+            .settings_menu_anchor
+            .filter(|(id, _)| matches!(self.outputs.has(*id), Some(HasOutput::Main)))
+            .or_else(|| {
+                self.outputs
+                    .first_bar()
+                    .map(|id| (id, settings_button_guess(&self.general_config.modules)))
+            });
+        let Some((id, button_ui_ref)) = anchor else {
+            warn!("No bar to ask for a Wi-Fi password on, leaving it to other agents");
+            self.settings.decline_password_requests();
+            return Task::none();
+        };
+
+        self.toggle_settings_menu(id, button_ui_ref, true)
+    }
+
+    /// Toggles the settings menu of the bar `id`. One opened `for_request`
+    /// focuses nothing, since the user may be typing in another app and their
+    /// text and Enter would become the passphrase: its surface takes the
+    /// keyboard on demand, so the compositor hands it over when the user
+    /// clicks it, and that click focuses the input.
+    fn toggle_settings_menu(
+        &mut self,
+        id: SurfaceId,
+        button_ui_ref: ButtonUIRef,
+        for_request: bool,
+    ) -> Task<Message> {
+        self.settings_menu_anchor = Some((id, button_ui_ref));
+        self.settings_menu_for_request = for_request;
+
+        let opened = match self.settings.update(modules::settings::Message::MenuOpened) {
+            modules::settings::Action::Command(task) => task.map(Message::Settings),
+            _ => Task::none(),
+        };
+        let toggle = self.outputs.toggle_menu(
+            id,
+            MenuType::Settings,
+            button_ui_ref,
+            self.general_config.enable_esc_key,
+        );
+        let keyboard = match self.outputs.open_menu_of_type(&MenuType::Settings) {
+            Some(menu) if self.settings.shows_password_request() && for_request => {
+                self.outputs.request_keyboard(menu)
+            }
+            Some(menu) if self.settings.shows_password_request() => {
+                self.focus_password_request(menu)
+            }
+            _ => Task::none(),
+        };
+
+        Task::batch(vec![opened, toggle, keyboard])
     }
 
     pub fn theme(&self, id: SurfaceId) -> Theme {
@@ -269,6 +405,55 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let password_menu = self.password_menu();
+        let task = self.handle(message);
+
+        match password_menu {
+            Some(password_menu) => Task::batch(vec![task, self.password_menu_left(password_menu)]),
+            None => task,
+        }
+    }
+
+    /// The password request shown in an open settings menu, and the bar of
+    /// that menu.
+    fn password_menu(&self) -> Option<(PasswordRequestId, SurfaceId)> {
+        let request = self.settings.shown_password_request()?;
+        let menu = self.outputs.open_menu_of_type(&MenuType::Settings)?;
+        Some((request, self.outputs.bar_of(menu)?))
+    }
+
+    /// Ends the dialog of `request` when no open settings menu shows it
+    /// anymore. A menu closed while its bar is still there was closed by the
+    /// user, which cancels the request, or leaves it to other agents if the
+    /// menu opened by itself: a click meant for another app closes it too. A
+    /// menu lost with its bar (an output removed, surfaces recreated by a
+    /// reload) was not: the request shows again on a bar there is. Either way
+    /// the next request shows as a new one.
+    fn password_menu_left(
+        &mut self,
+        (request, bar): (PasswordRequestId, SurfaceId),
+    ) -> Task<Message> {
+        if self.settings.shown_password_request() != Some(request)
+            || self
+                .outputs
+                .open_menu_of_type(&MenuType::Settings)
+                .is_some()
+        {
+            return Task::none();
+        }
+
+        let closed_by_user = matches!(self.outputs.has(bar), Some(HasOutput::Main));
+        let reply = closed_by_user.then_some(if self.settings_menu_for_request {
+            PasswordReply::Decline
+        } else {
+            PasswordReply::Cancel
+        });
+        self.settings.close_password_request(reply);
+        self.settings_menu_for_request = false;
+        self.sync_password_request(false)
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::ConfigChanged(config) => {
                 info!("New config: {config:?}");
@@ -302,6 +487,9 @@ impl App {
 
                 Task::batch(tasks)
             }
+            Message::ToggleMenu(MenuType::Settings, id, button_ui_ref) => {
+                self.toggle_settings_menu(id, button_ui_ref, false)
+            }
             Message::ToggleMenu(menu_type, id, button_ui_ref) => {
                 let mut cmd = vec![];
                 match &menu_type {
@@ -313,16 +501,6 @@ impl App {
                     MenuType::Tray(name) => {
                         self.tray
                             .update(modules::tray::Message::MenuOpened(name.clone()));
-                    }
-                    MenuType::Settings => {
-                        cmd.push(
-                            match self.settings.update(modules::settings::Message::MenuOpened) {
-                                modules::settings::Action::Command(task) => {
-                                    task.map(Message::Settings)
-                                }
-                                _ => Task::none(),
-                            },
-                        );
                     }
                     MenuType::MediaPlayer
                         if !self.outputs.menu_of_type_is_open(&MenuType::MediaPlayer) =>
@@ -463,13 +641,11 @@ impl App {
                         self.outputs.request_keyboard(id),
                     ])
                 }
-                modules::settings::Action::ReleaseKeyboard(id) => self.outputs.release_keyboard(id),
-                modules::settings::Action::ReleaseKeyboardWithCommand(id, task) => {
-                    Task::batch(vec![
-                        task.map(Message::Settings),
-                        self.outputs.release_keyboard(id),
-                    ])
-                }
+                modules::settings::Action::SyncPasswordRequest => self.sync_password_request(false),
+                modules::settings::Action::PasswordDialogClosed(task) => Task::batch(vec![
+                    task.map(Message::Settings),
+                    self.sync_password_request(true),
+                ]),
                 modules::settings::Action::OpenTooltipMenu(id, menu_type, ui_ref) => {
                     self.outputs.toggle_menu(id, menu_type, ui_ref, false)
                 }
@@ -923,7 +1099,9 @@ impl App {
             }),
             // Always subscribe to audio/brightness services so OSD works
             // even when the Settings module isn't in the module list.
-            self.settings.subscription().map(Message::Settings),
+            self.settings
+                .subscription(self.general_config.modules.contains(&ModuleName::Settings))
+                .map(Message::Settings),
             crate::ipc::subscription().map(|event| match event {
                 IpcEvent::Query(cmd, reply) => Message::IpcQuery(cmd, reply),
                 IpcEvent::Command(cmd) => match cmd {

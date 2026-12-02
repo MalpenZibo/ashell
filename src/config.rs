@@ -714,6 +714,7 @@ pub struct SettingsModuleConfig {
     pub microphone_indicator_format: SettingsFormat,
     pub network_indicator_format: SettingsFormat,
     pub network_backend: NetworkBackend,
+    pub wifi_password_agent: bool,
     pub bluetooth_indicator_format: SettingsFormat,
     pub brightness_indicator_format: SettingsFormat,
     #[serde(default, deserialize_with = "empty_string_as_none")]
@@ -761,6 +762,7 @@ impl Default for SettingsModuleConfig {
             microphone_indicator_format: SettingsFormat::Icon,
             network_indicator_format: SettingsFormat::Icon,
             network_backend: NetworkBackend::Auto,
+            wifi_password_agent: true,
             bluetooth_indicator_format: SettingsFormat::Icon,
             brightness_indicator_format: SettingsFormat::Icon,
             audio_sinks_more_cmd: Default::default(),
@@ -2004,16 +2006,22 @@ pub struct Modules {
     pub right: Vec<ModuleDef>,
 }
 
+impl ModuleDef {
+    pub fn contains(&self, target: &ModuleName) -> bool {
+        match self {
+            ModuleDef::Single(m) => m == target,
+            ModuleDef::Group(ms) => ms.contains(target),
+        }
+    }
+}
+
 impl Modules {
     pub fn contains(&self, target: &ModuleName) -> bool {
         self.left
             .iter()
             .chain(&self.center)
             .chain(&self.right)
-            .any(|def| match def {
-                ModuleDef::Single(m) => m == target,
-                ModuleDef::Group(ms) => ms.contains(target),
-            })
+            .any(|def| def.contains(target))
     }
 }
 

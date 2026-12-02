@@ -92,6 +92,8 @@ rfkill = [
     "tokio/time",
 ]
 serde = ["dep:serde"]
+# Test helpers, for dev-dependencies only: PasswordRequestId::for_tests
+testing = []
 throttle = ["dep:pin-project-lite", "dep:tokio", "tokio/time"]
 upower = ["throttle", "dep:anyhow", "dep:log", "dep:tokio", "dep:zbus"]
 weather = [
