@@ -287,18 +287,12 @@ impl NetworkBackend for IwdDbus<'_> {
             property::<&str>(device, "Mode") == Some("station")
                 && property(device, "Powered").unwrap_or_default()
         });
+        self.power_adapters(&objects, !enabled).await
+    }
 
-        for (path, _) in with_interface(&objects, ADAPTER) {
-            AdapterProxy::builder(self.manager.inner().connection())
-                .destination(IWD)
-                .path(path)
-                .cache_properties(CacheProperties::No)
-                .build()
-                .await?
-                .set_powered(!enabled)
-                .await?;
-        }
-        Ok(())
+    async fn set_wifi(&self, enabled: bool) -> anyhow::Result<()> {
+        let objects = self.objects().await?;
+        self.power_adapters(&objects, enabled).await
     }
 
     async fn scan(&self) -> anyhow::Result<()> {
@@ -530,6 +524,20 @@ impl IwdDbus<'_> {
 
     async fn objects(&self) -> zbus::Result<ManagedObjects> {
         managed_objects(self.manager.inner().connection(), IWD, "/").await
+    }
+
+    async fn power_adapters(&self, objects: &ManagedObjects, powered: bool) -> anyhow::Result<()> {
+        for (path, _) in with_interface(objects, ADAPTER) {
+            AdapterProxy::builder(self.manager.inner().connection())
+                .destination(IWD)
+                .path(path)
+                .cache_properties(CacheProperties::No)
+                .build()
+                .await?
+                .set_powered(powered)
+                .await?;
+        }
+        Ok(())
     }
 
     async fn station<'p>(&self, path: &'p OwnedObjectPath) -> zbus::Result<StationProxy<'p>> {

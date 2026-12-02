@@ -167,6 +167,7 @@ fn wifi_escape(s: &str) -> String {
 pub enum NetworkCommand {
     ScanNearByWiFi,
     ToggleWiFi,
+    SetWiFi(bool),
     /// `connect_once` avoids persisting the profile to disk. iwd can't, and
     /// connects normally.
     SelectAccessPoint {
@@ -345,6 +346,8 @@ trait NetworkBackend: Sync {
     }
 
     fn toggle_wifi(&self) -> impl Future<Output = anyhow::Result<()>> + Send;
+
+    fn set_wifi(&self, enabled: bool) -> impl Future<Output = anyhow::Result<()>> + Send;
 
     fn scan(&self) -> impl Future<Output = anyhow::Result<()>> + Send;
 
@@ -733,6 +736,7 @@ async fn run(backend: &impl NetworkBackend, command: NetworkCommand) -> anyhow::
     match command {
         NetworkCommand::ScanNearByWiFi => backend.scan().await,
         NetworkCommand::ToggleWiFi => backend.toggle_wifi().await,
+        NetworkCommand::SetWiFi(enabled) => backend.set_wifi(enabled).await,
         NetworkCommand::SelectAccessPoint {
             access_point,
             password,

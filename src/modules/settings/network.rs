@@ -135,7 +135,7 @@ impl NetworkSettings {
         let service = self.service.as_mut()?;
         Some(
             service
-                .command(NetworkCommand::ToggleWiFi)
+                .command(NetworkCommand::SetWiFi(enabled))
                 .map(Message::Event),
         )
     }

@@ -252,7 +252,11 @@ impl NetworkBackend for NetworkDbus<'_> {
 
     async fn toggle_wifi(&self) -> anyhow::Result<()> {
         let enabled = self.nm.wireless_enabled().await?;
-        self.nm.set_wireless_enabled(!enabled).await?;
+        self.set_wifi(!enabled).await
+    }
+
+    async fn set_wifi(&self, enabled: bool) -> anyhow::Result<()> {
+        self.nm.set_wireless_enabled(enabled).await?;
         Ok(())
     }
 
