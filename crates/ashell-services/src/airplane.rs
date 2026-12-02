@@ -13,7 +13,7 @@ use crate::{
 };
 use anyhow::Context;
 use futures::{Stream, StreamExt};
-use log::{debug, warn};
+use log::{debug, info};
 use std::pin::pin;
 
 const RADIOS: [Kind; 2] = [Kind::Wlan, Kind::Bluetooth];
@@ -144,8 +144,8 @@ impl Airplane {
                     && !data.writable
                     && !std::mem::replace(&mut warned, true)
                 {
-                    warn!(
-                        "No write access to /dev/rfkill, airplane mode can't be changed: it needs an active systemd-logind seat or the rfkill group"
+                    info!(
+                        "No write access to /dev/rfkill, the rfkill switches can't be changed: it needs an active systemd-logind seat or the rfkill group"
                     );
                 }
                 if !send(&mut output, &mut last, data).await {

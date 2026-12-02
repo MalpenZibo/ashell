@@ -155,6 +155,29 @@ impl NetworkSettings {
         }
     }
 
+    /// Whether Wi-Fi is on, `None` without a Wi-Fi device.
+    pub fn wifi_enabled(&self) -> Option<bool> {
+        self.service
+            .as_ref()
+            .filter(|service| service.wifi_present)
+            .map(|service| service.wifi_enabled)
+    }
+
+    /// Turns Wi-Fi on or off, `None` when it already is or there's no Wi-Fi
+    /// device.
+    pub fn set_wifi_enabled(&mut self, enabled: bool) -> Option<Task<Message>> {
+        if self.wifi_enabled()? == enabled {
+            return None;
+        }
+
+        let service = self.service.as_mut()?;
+        Some(
+            service
+                .command(NetworkCommand::ToggleWiFi)
+                .map(Message::Event),
+        )
+    }
+
     /// Whether `ssid` can be joined without saving it.
     pub fn can_connect_once(&self, ssid: &str) -> bool {
         self.service

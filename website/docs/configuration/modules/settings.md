@@ -137,8 +137,11 @@ active wired connection.
 
 Changing the switches needs write access to `/dev/rfkill`: systemd grants it to
 the user of the active seat, on other systems add the user to the `rfkill`
-group. The button is hidden without that access, and on systems without Wi-Fi
-or Bluetooth rfkill switches.
+group. Without that access, or without Wi-Fi and Bluetooth rfkill switches,
+airplane mode turns the radios off through their own toggles instead: Wi-Fi in
+NetworkManager or IWD, Bluetooth in BlueZ. It is then on while both are off.
+The button is hidden only when there is neither a Wi-Fi device nor a Bluetooth
+adapter to turn off.
 
 ## Share Wi-Fi
 

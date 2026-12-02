@@ -191,18 +191,60 @@ impl Settings {
         }
     }
 
+    /// The airplane mode service, when it can change the rfkill switches.
+    fn rfkill_airplane(&self) -> Option<&AirplaneService> {
+        self.airplane
+            .as_ref()
+            .filter(|service| service.can_change())
+    }
+
+    /// Without write access to `/dev/rfkill`, airplane mode turns the radios
+    /// off through their own services instead, as their toggles do: Wi-Fi in
+    /// NetworkManager or iwd, Bluetooth in BlueZ. Whether they are all off,
+    /// `None` without any radio.
+    fn radios_off(&self) -> Option<bool> {
+        let radios = [self.network.wifi_enabled(), self.bluetooth.powered()];
+        radios
+            .iter()
+            .any(Option::is_some)
+            .then(|| !radios.contains(&Some(true)))
+    }
+
     pub fn is_airplane_mode(&self) -> bool {
         self.airplane
             .as_ref()
             .is_some_and(|service| service.is_on())
+            || (self.rfkill_airplane().is_none() && self.radios_off() == Some(true))
+    }
+
+    /// Whether airplane mode can be turned on or off from here.
+    fn can_change_airplane(&self) -> bool {
+        self.rfkill_airplane().is_some() || self.radios_off().is_some()
+    }
+
+    /// Whether `command` turns airplane mode on through the radios' own
+    /// services, `None` without any radio.
+    fn radios_target(&self, command: AirplaneCommand) -> Option<bool> {
+        self.radios_off()?;
+        Some(match command {
+            AirplaneCommand::Set(enable) => enable,
+            AirplaneCommand::Toggle => !self.is_airplane_mode(),
+        })
     }
 
     /// Whether airplane mode is on after `command`, `None` when it can't
-    /// change anything.
+    /// change anything. A hardware block keeps it on.
     pub fn airplane_after(&self, command: AirplaneCommand) -> Option<bool> {
-        self.airplane
+        if let Some(service) = self.rfkill_airplane() {
+            return service.after(command);
+        }
+
+        let hardware_blocked = self
+            .airplane
             .as_ref()
-            .and_then(|service| service.after(command))
+            .is_some_and(|service| service.hardware_blocked);
+        self.radios_target(command)
+            .map(|enable| enable || hardware_blocked)
     }
 
     pub fn toggle_airplane(&mut self) -> Action {
@@ -216,17 +258,34 @@ impl Settings {
     /// Resolved against the state the OSD reads, so a quick repeat does what
     /// it shows.
     fn airplane_command(&mut self, command: AirplaneCommand) -> Action {
-        let Some(service) = self.airplane.as_mut() else {
+        if let Some(service) = self
+            .airplane
+            .as_mut()
+            .filter(|service| service.can_change())
+        {
+            return match service.target(command) {
+                Some(enable) => Action::Command(
+                    service
+                        .command(AirplaneCommand::Set(enable))
+                        .map(Message::Airplane),
+                ),
+                None => Action::None,
+            };
+        }
+
+        let Some(enable) = self.radios_target(command) else {
             return Action::None;
         };
-        match service.target(command) {
-            Some(enable) => Action::Command(
-                service
-                    .command(AirplaneCommand::Set(enable))
-                    .map(Message::Airplane),
-            ),
-            None => Action::None,
-        }
+        let wifi = self
+            .network
+            .set_wifi_enabled(!enable)
+            .map(|task| task.map(Message::Network));
+        let bluetooth = self
+            .bluetooth
+            .set_powered(!enable)
+            .map(|task| task.map(Message::Bluetooth));
+
+        Action::Command(Task::batch(wifi.into_iter().chain(bluetooth)))
     }
 
     pub fn toggle_idle_inhibitor(&mut self) -> Action {
@@ -789,16 +848,15 @@ impl Settings {
                                 submenu.map(|(expanded, e)| (expanded, e.map(Message::Network))),
                             )
                         }),
-                    self.airplane
-                        .as_ref()
-                        .filter(|service| !self.remove_airplane_btn && service.can_change())
-                        .map(|service| {
+                    (!self.remove_airplane_btn && self.can_change_airplane())
+                        .then(|| self.is_airplane_mode())
+                        .map(|on| {
                             (
                                 quick_setting_button(
-                                    airplane::icon(service.is_on()),
+                                    airplane::icon(on),
                                     t!("settings-network-airplane-mode"),
                                     None,
-                                    service.is_on(),
+                                    on,
                                     Message::ToggleAirplaneMode,
                                     Some(Message::Network(network::Message::OpenMore)),
                                     None,

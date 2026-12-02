@@ -56,7 +56,8 @@ element is hidden or unavailable when running under that backend.
 
 - **Airplane mode** - Not part of the network backend: it blocks the Wi-Fi and
   Bluetooth radios through the kernel rfkill switches, so it also works without
-  NetworkManager or IWD. See
+  NetworkManager or IWD. Without write access to `/dev/rfkill` it turns Wi-Fi
+  off through the backend instead. See
   [Airplane Mode](./configuration/modules/settings.md#airplane-mode).
 - **Ethernet detection** - IWD is a wireless-only daemon and has no knowledge of
   wired connections.
