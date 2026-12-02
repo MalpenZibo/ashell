@@ -1,4 +1,4 @@
-use crate::stream::channel;
+use crate::{retry::RETRY_DELAY, stream::channel};
 use futures::{FutureExt, SinkExt, Stream, StreamExt, select, stream::pending};
 use inotify::{EventMask, Inotify, WatchMask};
 use log::{debug, error, info, warn};
@@ -21,7 +21,6 @@ const DEV_DIR: &str = "/dev";
 /// Webcam events closer together than this are handled as one batch.
 const WEBCAM_QUIET: Duration = Duration::from_millis(50);
 const WEBCAM_BATCH_MAX: Duration = Duration::from_secs(1);
-const RETRY_DELAY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Media {
