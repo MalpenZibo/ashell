@@ -354,6 +354,7 @@ impl Settings {
                 config.vpn_more_cmd,
                 config.network_indicator_format,
                 config.network_backend,
+                config.wifi_password_agent,
             )),
             bluetooth: BluetoothSettings::new(BluetoothSettingsConfig::new(
                 config.bluetooth_more_cmd,
@@ -446,12 +447,12 @@ impl Settings {
         }
     }
 
-    /// Closes the dialog of the password request shown, and cancels the
-    /// request when `cancel`: otherwise it shows again on the next sync.
-    pub fn close_password_request(&mut self, cancel: bool) {
+    /// Closes the dialog of the password request shown, and ends the request
+    /// with `reply`: without one it shows again on the next sync.
+    pub fn close_password_request(&mut self, reply: Option<PasswordReply>) {
         if let Some(id) = self.shown_password_request() {
-            if cancel {
-                self.network.reply_password(id, PasswordReply::Cancel);
+            if let Some(reply) = reply {
+                self.network.reply_password(id, reply);
             }
             self.network_dialog = None;
             self.network_dialog_show_password = false;
@@ -804,6 +805,7 @@ impl Settings {
                         config.vpn_more_cmd,
                         config.network_indicator_format,
                         config.network_backend,
+                        config.wifi_password_agent,
                     ),
                 ));
                 self.bluetooth.update(bluetooth::Message::ConfigReloaded(

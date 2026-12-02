@@ -86,6 +86,7 @@ pub struct NetworkSettingsConfig {
     pub vpn_more_cmd: Option<String>,
     pub indicator_format: SettingsFormat,
     pub backend: NetworkBackend,
+    pub password_agent: bool,
 }
 
 impl NetworkSettingsConfig {
@@ -94,12 +95,14 @@ impl NetworkSettingsConfig {
         vpn_more_cmd: Option<String>,
         indicator_format: SettingsFormat,
         backend: NetworkBackend,
+        password_agent: bool,
     ) -> Self {
         Self {
             wifi_more_cmd,
             vpn_more_cmd,
             indicator_format,
             backend,
+            password_agent,
         }
     }
 }
@@ -752,12 +755,14 @@ impl NetworkSettings {
         }
     }
 
-    /// `password_requests` when the settings menu can show them.
+    /// `password_requests` when the settings menu can show them. Without
+    /// `wifi_password_agent` they are left to other agents.
     pub fn subscription(&self, password_requests: bool) -> Subscription<Message> {
         if self.config.backend == NetworkBackend::Disabled {
             Subscription::none()
         } else {
-            NetworkService::subscription(password_requests).map(Message::Event)
+            NetworkService::subscription(password_requests && self.config.password_agent)
+                .map(Message::Event)
         }
     }
 

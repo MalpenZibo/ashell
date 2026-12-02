@@ -23,7 +23,11 @@ use crate::{
     },
     osd::{self, Osd},
     outputs::{HasOutput, Outputs},
-    services::{ReadOnlyService, network::PasswordRequestId, xdg_icons},
+    services::{
+        ReadOnlyService,
+        network::{PasswordReply, PasswordRequestId},
+        xdg_icons,
+    },
     theme::{AshellTheme, BarLayout, Paint, backdrop_color, darken_color, init_theme, use_theme},
 };
 use ashell_i18n::{Localizer, init_localizer};
@@ -420,9 +424,11 @@ impl App {
 
     /// Ends the dialog of `request` when no open settings menu shows it
     /// anymore. A menu closed while its bar is still there was closed by the
-    /// user, which cancels the request. A menu lost with its bar (an output
-    /// removed, surfaces recreated by a reload) was not: the request shows
-    /// again on a bar there is. Either way the next request shows as a new one.
+    /// user, which cancels the request, or leaves it to other agents if the
+    /// menu opened by itself: a click meant for another app closes it too. A
+    /// menu lost with its bar (an output removed, surfaces recreated by a
+    /// reload) was not: the request shows again on a bar there is. Either way
+    /// the next request shows as a new one.
     fn password_menu_left(
         &mut self,
         (request, bar): (PasswordRequestId, SurfaceId),
@@ -437,7 +443,12 @@ impl App {
         }
 
         let closed_by_user = matches!(self.outputs.has(bar), Some(HasOutput::Main));
-        self.settings.close_password_request(closed_by_user);
+        let reply = closed_by_user.then_some(if self.settings_menu_for_request {
+            PasswordReply::Decline
+        } else {
+            PasswordReply::Cancel
+        });
+        self.settings.close_password_request(reply);
         self.settings_menu_for_request = false;
         self.sync_password_request(false)
     }

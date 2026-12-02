@@ -166,10 +166,13 @@ take it from the application you are typing in. A compositor that focuses such
 a menu as soon as it appears takes the keyboard then, but the password field
 is still not focused, so what you type does not reach it.
 
-Cancelling the dialog stops the connection attempt. So does closing the menu
-without answering, with Escape, a click outside, the settings button or by
-opening another menu. If another network is waiting for a password, the menu
-then opens again with its dialog. A menu that goes away with its bar, when a
+Cancelling the dialog stops the connection attempt. So does closing a menu you
+opened without answering, with Escape, a click outside, the settings button or
+by opening another menu. Closing a menu that opened by itself leaves the
+question to the other agents running instead, since a click meant for another
+application closes it too: without one, NetworkManager or IWD gives up on the
+connection. If another network is waiting for a password, the menu then opens
+again with its dialog. A menu that goes away with its bar, when a
 monitor is unplugged for example, does not cancel anything: the dialog opens
 again on another bar.
 
@@ -187,7 +190,13 @@ With IWD, ashell asks when IWD has no passphrase for a network it joins, for
 example when the saved one was rejected the last time.
 
 Passwords are asked for only while the settings module is in the bar and
-`network_backend` is not `disabled`.
+`network_backend` is not `disabled`. To leave them all to another agent, such as
+nm-applet, turn the agent off:
+
+```toml
+[settings]
+wifi_password_agent = false
+```
 
 ## Share Wi-Fi
 

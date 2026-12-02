@@ -250,6 +250,7 @@ audio_indicator_format = "Icon"
 microphone_indicator_format = "Icon"
 network_indicator_format = "Icon"
 network_backend = "auto"               # "auto" (default) or "disabled"
+wifi_password_agent = true             # false leaves Wi-Fi password requests to other agents
 bluetooth_indicator_format = "Icon"
 brightness_indicator_format = "Icon"
 

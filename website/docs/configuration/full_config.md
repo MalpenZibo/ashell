@@ -210,6 +210,7 @@ audio_indicator_format = "Icon"        # (default), "IconAndPercentage", "Percen
 microphone_indicator_format = "Icon"   # (default)
 network_indicator_format = "Icon"      # (default), "IconAndPercentage", "Percentage", "Name", "IconAndName" (Name/IconAndName show the SSID/interface/VPN name)
 network_backend = "auto"               # "auto" (default) or "disabled"
+wifi_password_agent = true             # (default) false leaves Wi-Fi password requests to other agents, such as nm-applet
 bluetooth_indicator_format = "Icon"    # (default)
 brightness_indicator_format = "Icon"   # (default)
 # keyboard_backlight_slider = false     # (default) set true to show the built-in keyboard backlight slider
