@@ -2,8 +2,6 @@ name: Website CI
 
 on:
   pull_request:
-    branches:
-      - main
 
 jobs:
   test-deploy:

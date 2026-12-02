@@ -4,7 +4,7 @@ ashell uses GitHub Actions for continuous integration. All workflow files are in
 
 ## Main CI Workflow (`ci.yml`)
 
-**Trigger**: Push to `main`, pull requests targeting `main`.
+**Trigger**: Push to `main`, and every pull request, whatever its base branch: a pull request stacked on another one is checked too.
 
 **Runner**: `ubuntu-24.04`
 
@@ -28,7 +28,7 @@ ashell uses GitHub Actions for continuous integration. All workflow files are in
 
 ## Nix CI (`nix-ci.yml`)
 
-Verifies that the Nix flake builds correctly (`nix build .#deps` then `nix build`) on push to `main` and pull requests targeting `main`. Like `ci.yml`, it only runs when Rust sources, assets, Cargo or flake files change, and caches the Nix store.
+Verifies that the Nix flake builds correctly (`nix build .#deps` then `nix build`) on push to `main` and on every pull request. Like `ci.yml`, it only runs when Rust sources, assets, Cargo or flake files change, and caches the Nix store.
 
 ## Website and Developer Guide CI
 
@@ -47,8 +47,8 @@ Dependabot is configured to:
 
 | Workflow | Trigger | Purpose |
 |----------|---------|---------|
-| `ci.yml` | Push/PR to main | Format, lint, build |
-| `nix-ci.yml` | Push/PR to main | Nix flake validation |
+| `ci.yml` | Push to main / PR | Format, lint, build |
+| `nix-ci.yml` | Push to main / PR | Nix flake validation |
 | `release.yml` | Manual dispatch (or triggered by `pre-release.yml`) | Build release artifacts |
 | `pre-release.yml` | Release published | Update CHANGELOG, Cargo version and website docs version, then trigger `release.yml` |
 | `generate-installers.yml` | Called by release | Build .deb/.rpm packages and test that they install |
