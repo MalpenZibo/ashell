@@ -454,10 +454,12 @@ fn peripheral_battery(
             move || devices.get(),
             |(path, _, _)| path.clone(),
             move |(_, kind, battery)| {
-                level_indicator(levels(style, Levels(&[])), battery.capacity as f32)
-                    .icon(style.icon().then_some(peripheral_icon(kind)))
-                    .level(battery_level(&battery, thresholds, false))
-                    .percent(style.value())
+                level_indicator(
+                    levels(style, peripheral_levels(kind)),
+                    battery.capacity as f32,
+                )
+                .level(battery_level(&battery, thresholds, false))
+                .percent(style.value())
             },
         ));
 
@@ -472,12 +474,13 @@ fn levels(style: Style, levels: Levels) -> Levels {
     if style.icon() { levels } else { Levels(&[]) }
 }
 
-pub(super) fn peripheral_icon(kind: PeripheralDeviceKind) -> Icon {
+/// The device with its charge beside it, in a battery's steps.
+pub(super) fn peripheral_levels(kind: PeripheralDeviceKind) -> Levels {
     match kind {
-        PeripheralDeviceKind::Keyboard => Icon::Keyboard,
-        PeripheralDeviceKind::Mouse => Icon::Mouse,
-        PeripheralDeviceKind::Headphones => Icon::Headphones,
-        PeripheralDeviceKind::Gamepad => Icon::Gamepad,
+        PeripheralDeviceKind::Keyboard => Levels::KEYBOARD_BATTERY,
+        PeripheralDeviceKind::Mouse => Levels::MOUSE_BATTERY,
+        PeripheralDeviceKind::Headphones => Levels::HEADPHONES_BATTERY,
+        PeripheralDeviceKind::Gamepad => Levels::GAMEPAD_BATTERY,
     }
 }
 

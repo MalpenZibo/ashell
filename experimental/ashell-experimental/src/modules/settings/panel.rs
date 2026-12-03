@@ -16,7 +16,7 @@ use ashell_services::network::{AccessPointData, NetworkData};
 use ashell_services::upower::PowerProfile;
 use guido::prelude::*;
 use styletto::components::button::button;
-use styletto::components::level::{Levels, level_indicator};
+use styletto::components::level::level_indicator;
 use styletto::components::list::{back, page_header, pages};
 use styletto::components::tag::tag;
 use styletto::components::tile::{small_tile, tile};
@@ -349,9 +349,15 @@ fn peripherals(settings: Settings) -> Container {
                 tag()
                     .size(Size::Sm)
                     .child(
-                        level_indicator(Levels(&[]), device.data.capacity as f32)
-                            .icon(Some(items::peripheral_icon(device.kind)))
-                            .level(items::battery_level(&device.data, items::THRESHOLDS, false)),
+                        level_indicator(
+                            items::peripheral_levels(device.kind),
+                            device.data.capacity as f32,
+                        )
+                        .level(items::battery_level(
+                            &device.data,
+                            items::THRESHOLDS,
+                            false,
+                        )),
                     )
                     .child(
                         typed(
