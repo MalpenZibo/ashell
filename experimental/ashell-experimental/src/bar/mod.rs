@@ -27,6 +27,11 @@ fn group_height() -> f32 {
     GROUP.height()
 }
 
+/// A group's corners at rest: they follow its shape.
+fn group_corners() -> Corners {
+    radius::strip(group_height())
+}
+
 fn edge() -> f32 {
     size::S2.px()
 }
@@ -792,7 +797,7 @@ fn node_shape(content: Container, id: NodeId, wide: bool, ctx: &Ctx) -> Containe
         .width(if wide { fill() } else { natural() })
         .height(natural())
         .padding([0.0, size::S1.px()])
-        .corners(radius::pill(group_height()))
+        .corners(group_corners())
         .child(content);
 
     let holder = container().layout(ZStack::new().align(ctx.position.alignment()));

@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use guido::prelude::*;
 use styletto::theme::config::UiConfig;
@@ -15,7 +16,10 @@ use crate::modules::configurator::Shown;
 pub fn run() {
     crate::i18n::init();
 
-    App::new().run(|_| {
+    // The bars open on the desktop's dark or light, unless it is slow to say.
+    let app = App::new().appearance_timeout(Duration::from_millis(200));
+
+    app.run(|_| {
         // No file yet: the config window makes one.
         let first_start = config::path().is_some_and(|path| !path.exists());
         let config = config::watched();
@@ -28,10 +32,10 @@ pub fn run() {
             modules.configure(Shown::Steps);
         }
         provide_context(modules);
-        // The look is worked out again only when the appearance changes, or
-        // its wallpaper is read again.
+        // The look is worked out again only when the appearance changes, its
+        // wallpaper is read again, or the desktop turns dark or light.
         let appearance = create_memo(move || config.with(|config| config.appearance.clone()));
-        let ui = create_memo(move || appearance.with(|appearance| appearance.ui(None)));
+        let ui = create_memo(move || appearance.with(|appearance| appearance.ui()));
         // What the bars hold, their look and the modules' settings left out:
         // a new look repaints them, or makes them again, in their surfaces,
         // and the modules follow their settings themselves.

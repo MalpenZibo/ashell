@@ -72,7 +72,7 @@ impl Scene {
         let output = app.connect_output("eDP-1");
 
         let config = config::parse(text).expect("valid TOML").config;
-        let ui = config.appearance.ui(None);
+        let ui = config.appearance.ui();
         let bar = config.bars[0].clone();
         let state = State::new();
 

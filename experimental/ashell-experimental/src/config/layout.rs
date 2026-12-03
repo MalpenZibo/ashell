@@ -20,10 +20,15 @@ const DEFAULT_GROUPS: [&[&str]; 3] = [
     &["clock", "privacy", "status"],
 ];
 
+/// The keys a bar is written in; the rest of the config is its look and the
+/// modules' settings.
+pub const LAYOUT_KEYS: [&str; 3] = ["bar", "monitor", "zone"];
+
 pub fn read(file: &Table) -> Parsed {
     let mut reader = Reader::default();
-    let keys: Vec<&str> = ["appearance", "bar", "monitor", "zone"]
+    let keys: Vec<&str> = ["appearance"]
         .into_iter()
+        .chain(LAYOUT_KEYS)
         .chain(ModuleId::ALL.iter().map(|module| module.spec().name))
         .collect();
     reader.known_keys("", file, &keys);

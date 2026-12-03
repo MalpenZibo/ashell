@@ -83,7 +83,7 @@ pub fn spawn(
             Shown::Steps => Page::Bar,
             Shown::Settings => Page::Look,
         });
-        let drawn = create_memo(move || state.look.with(|look| look.ui(None)));
+        let drawn = create_memo(move || state.look.with(|look| look.ui()));
 
         themed(drawn, move || match shown {
             Shown::Steps => steps(state, page, close),
@@ -111,6 +111,7 @@ impl State {
             status: create_signal(Status {
                 start: Start::Own,
                 position: None,
+                custom: false,
             }),
             note: create_signal(String::new()),
         };
@@ -150,6 +151,10 @@ impl State {
 
     fn choose(self, index: usize) {
         self.save(|path, look| files::choose(path, &LAYOUTS[index], look));
+    }
+
+    fn restore(self) {
+        self.save(files::restore);
     }
 
     fn move_to(self, position: Position) {
@@ -314,10 +319,12 @@ fn notes(state: State) -> Container {
 }
 
 /// The bar page: a tile for each layout, the config's lit, two to a line,
-/// and the edge. A config of the user's own is not replaced, and is moved
-/// only when it has a main bar.
+/// and the edge. A bar written by hand has a tile of its own, lit while it
+/// is the config's; a layout chosen keeps it aside, and the tile brings it
+/// back. The bar is moved only when it has a main bar.
 fn bar(state: State) -> Container {
-    let own = move || state.status.get().start == Start::Own;
+    let own = create_memo(move || state.status.get().start == Start::Own);
+    let shows_custom = create_memo(move || own.get() || state.status.get().custom);
     let layout = move |index: usize| {
         let layout = &LAYOUTS[index];
 
@@ -326,22 +333,42 @@ fn bar(state: State) -> Container {
                 .subtitle((layout.about)())
                 .active(move || state.chosen() == Some(index))
                 .on_toggle(move |on| {
-                    if on && !own() {
+                    if on {
                         state.choose(index);
                     }
                 }),
         )
     };
-    let tiles = container()
-        .width(fill())
-        .layout(Flex::column().spacing(size::S2.px()))
-        .children((0..LAYOUTS.len()).step_by(2).map(move |first| {
-            container()
-                .width(fill())
-                .layout(Flex::row().spacing(size::S2.px()))
-                .children((first..LAYOUTS.len().min(first + 2)).map(layout))
-        }))
-        .child(move || own().then(|| text(t!("config-own"), BODY_SMALL)));
+    let custom = move || {
+        tile(Icon::File, t!("config-layout-custom"))
+            .subtitle(t!("config-layout-custom-about"))
+            .active(move || own.get())
+            .on_toggle(move |on| {
+                if on {
+                    state.restore();
+                }
+            })
+    };
+    let row = || {
+        container()
+            .width(fill())
+            .layout(Flex::row().spacing(size::S2.px()))
+    };
+    let tiles =
+        container()
+            .width(fill())
+            .layout(Flex::column().spacing(size::S2.px()))
+            .children((0..LAYOUTS.len()).step_by(2).map(move |first| {
+                row().children((first..LAYOUTS.len().min(first + 2)).map(layout))
+            }))
+            .child(move || {
+                shows_custom.get().then(|| {
+                    row()
+                        .child(container().width(fill()).child(custom()))
+                        .child(container().width(fill()))
+                })
+            })
+            .child(move || own.get().then(|| text(t!("config-own"), BODY_SMALL)));
     let edges = choices(edges(), move || state.status.get().position)
         .enabled(move || state.status.get().position.is_some())
         .on_choose(move |edge: Option<Position>| {

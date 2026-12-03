@@ -82,7 +82,7 @@ config-look-about = Les couleurs, les formes et les polices. Cette fenêtre et l
 config-back = Précédent
 config-next = Suivant
 config-done = Terminé
-config-own = Votre configuration est écrite à la main : une disposition la remplacerait. Les exemples du site en proposent.
+config-own = Votre barre est écrite à la main. Choisir une disposition la met de côté, et Personnalisée la rétablit.
 config-group-layout = Disposition
 config-group-edge = Bord
 config-group-theme = Thème
@@ -96,6 +96,8 @@ config-layout-floating = Barre flottante
 config-layout-floating-about = Un îlot aussi long que la barre
 config-layout-morph = Îlot changeant
 config-layout-morph-about = Un îlot qui se transforme en ses panneaux
+config-layout-custom = Personnalisée
+config-layout-custom-about = Votre barre, écrite à la main
 config-no-main-bar = la configuration n'a pas de [bar.main] à déplacer
 config-look-not-imported = il existe déjà, et la configuration ne l'importe pas
 

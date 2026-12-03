@@ -82,7 +82,7 @@ config-look-about = Die Farben, die Formen und die Schriften. Dieses Fenster und
 config-back = Zurück
 config-next = Weiter
 config-done = Fertig
-config-own = Ihre Konfiguration ist von Hand geschrieben: Eine Anordnung würde sie ersetzen. Die Beispiele der Website enthalten sie.
+config-own = Ihre Leiste ist von Hand geschrieben. Eine gewählte Anordnung legt sie beiseite, und „Benutzerdefiniert“ stellt sie wieder her.
 config-group-layout = Anordnung
 config-group-edge = Rand
 config-group-theme = Design
@@ -96,6 +96,8 @@ config-layout-floating = Schwebende Leiste
 config-layout-floating-about = Eine Insel, so lang wie die Leiste
 config-layout-morph = Wandelnde Insel
 config-layout-morph-about = Eine Insel, die sich in ihre Panels verwandelt
+config-layout-custom = Benutzerdefiniert
+config-layout-custom-about = Ihre Leiste, von Hand geschrieben
 config-no-main-bar = die Konfiguration hat keinen [bar.main]-Abschnitt zum Verschieben
 config-look-not-imported = sie ist bereits vorhanden, und die Konfiguration importiert sie nicht
 

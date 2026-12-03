@@ -82,7 +82,7 @@ config-look-about = Цвета, формы и шрифты. Это окно и �
 config-back = Назад
 config-next = Далее
 config-done = Готово
-config-own = Ваша конфигурация написана вручную: макет заменил бы её. Готовые макеты есть среди примеров на сайте.
+config-own = Ваша панель написана вручную. Выбранный макет отложит её, а «Своя» вернёт.
 config-group-layout = Макет
 config-group-edge = Край
 config-group-theme = Тема
@@ -96,6 +96,8 @@ config-layout-floating = Плавающая панель
 config-layout-floating-about = Один остров во всю длину панели
 config-layout-morph = Меняющийся остров
 config-layout-morph-about = Один остров, который превращается в свои меню
+config-layout-custom = Своя
+config-layout-custom-about = Ваша панель, написанная вручную
 config-no-main-bar = в конфигурации нет [bar.main], который можно переместить
 config-look-not-imported = файл уже существует, а конфигурация его не импортирует
 

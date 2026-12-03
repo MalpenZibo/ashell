@@ -44,9 +44,14 @@ bar goes to `ashell-experimental.toml`, the look to `appearance.toml`
 beside it, which the configuration imports. The settings panel, which the
 `status` zone opens, has a button that opens the same two pages again, as
 tabs, the look first.
-Choosing another layout keeps the edge and the look. A configuration
-written by hand is never replaced by a layout, but its `[bar.main]` can
-still be moved to the other edge. Closing the window before choosing
+Choosing another layout replaces only the bar (`[bar.*]`, `[zone.*]` and
+`[monitor.*]`): the edge, the look and the modules' settings are kept. A
+configuration with no bar written is today's ashell. A bar written by hand
+shows as a Custom tile; choosing a layout keeps it in
+`ashell-experimental.custom.toml` beside the configuration, and the Custom
+tile, there while that file is, brings it back. A bar kept before is not
+lost: it is moved beside it, named after the time it was replaced at.
+Closing the window before choosing
 anything writes nothing: it opens again at the next start.
 
 ## Start it with the session
