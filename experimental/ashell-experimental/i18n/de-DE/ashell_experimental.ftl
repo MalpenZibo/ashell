@@ -62,11 +62,48 @@ settings-off = Aus
 settings-audio-output = Ausgabe
 settings-audio-input = Eingabe
 settings-bluetooth-off = Bluetooth ausgeschaltet
-settings-bluetooth-connected = Verbunden
-settings-bluetooth-disconnected = Verbindung getrennt
+settings-connected = Verbunden
+settings-disconnected = Getrennt
+settings-wifi-secured = Gesichert
+settings-wifi-open = Offen
+settings-wifi-share = Teilen
+settings-wifi-share-title = WLAN teilen
+settings-wifi-share-hint =
+    Diesen QR-Code mit einem anderen Gerät scannen, um
+    „{ $ssid }“ beizutreten
+settings-wifi-share-password = WLAN-Passwort:
+settings-wifi-share-open = Offenes Netzwerk: kein Passwort erforderlich.
+settings-wifi-share-unavailable = Das Passwort dieses Netzwerks ist nicht lesbar und kann daher nicht geteilt werden.
+settings-wifi-share-unsupported = Die Authentifizierungsmethode dieses Netzwerks kann nicht per QR-Code geteilt werden.
+settings-wifi-share-error = Das WLAN-Passwort konnte nicht gelesen werden.
 settings-power-profile-power-saver-description = Reduzierte Leistungsfähigkeit und niedriger Energieverbrauch
 settings-power-profile-balanced-description = Normale Leistungsfähigkeit und normaler Energieverbrauch
 settings-power-profile-performance-description = Hohe Leistungsfähigkeit und erhöhter Energieverbrauch
+settings-wifi = WLAN
+settings-wifi-off = WLAN ausgeschaltet
+settings-wifi-no-networks = Keine Netzwerke gefunden
+settings-wifi-saved = Gespeichert
+settings-wifi-count =
+    { $count ->
+        [one] { $count } Netzwerk
+       *[other] { $count } Netzwerke
+    }
+settings-wifi-password-required = Authentifizierung erforderlich
+settings-wifi-password = Passwort
+settings-wifi-connect = Verbinden
+settings-wifi-open-network = Offenes Netzwerk
+settings-wifi-open-network-warning =
+    "{ $ssid }" ist ein offenes Netzwerk. Daten, die über diese Verbindung gesendet werden, könnten für andere sichtbar sein.
+    Trotzdem verbinden?
+settings-wifi-connect-once = Nur dieses Mal verbinden
+settings-cancel = Abbrechen
+settings-vpn = VPN
+settings-vpn-connected =
+    { $count ->
+        [one] { $count } VPN verbunden
+       *[other] { $count } VPNs verbunden
+    }
+settings-airplane = Flugmodus
 
 ## The config window
 config-settings = Einstellungen

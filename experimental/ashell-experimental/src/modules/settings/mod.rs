@@ -1,27 +1,31 @@
 //! The machine's state, and what of it can be set from the bar: the
 //! `battery`, `peripheral_battery`, `power_profile`, `bluetooth`,
-//! `idle_inhibitor`, `brightness`, `volume` and `microphone` items, and the
-//! `settings` panel.
+//! `idle_inhibitor`, `brightness`, `volume`, `microphone`, `network`, `vpn`
+//! and `airplane` items, and the `settings` panel.
 
 mod config;
 mod items;
 mod panel;
+mod qr;
 #[cfg(test)]
 pub mod sample;
 
 use std::time::{Duration, Instant};
 
+use ashell_services::airplane::{Airplane, AirplaneCommand};
 use ashell_services::audio::{Audio, AudioCommand, AudioData, Device, NORMAL_VOLUME, Route};
-use ashell_services::bluetooth::{Bluetooth, BluetoothCommand};
+use ashell_services::bluetooth::{Bluetooth, BluetoothCommand, BluetoothState};
 use ashell_services::brightness::{Brightness, BrightnessCommand};
 use ashell_services::idle_inhibitor::IdleInhibitor;
+use ashell_services::network::{NetworkCommand, PasswordReply, PasswordRequest, PasswordRequestId};
 use ashell_services::upower::{UPower, UPowerCommand};
 use guido::prelude::*;
 use toml::Table;
 
 use super::{ItemView, Spec};
+use crate::bar::{BarPanels, PanelAt};
 use crate::config::{Action, Gestures, Item, ItemId, Panel};
-use crate::services::{Linked, link};
+use crate::services::{Linked, NetworkCall, NetworkLink, link};
 
 pub use config::SettingsConfig;
 
@@ -33,8 +37,52 @@ pub struct Settings {
     audio: Linked<Audio>,
     bluetooth: Linked<Bluetooth>,
     brightness: Linked<Brightness>,
+    network: Linked<NetworkLink>,
+    airplane: Linked<Airplane>,
     idle: Idle,
     asked: [Asked; 3],
+    passwords: Passwords,
+}
+
+/// The password requests a daemon waits for, less those answered here that
+/// it has not let go of yet: one is never shown again once answered.
+#[derive(Clone, Copy)]
+struct Passwords {
+    answered: RwSignal<Vec<PasswordRequestId>>,
+    waiting: Memo<Vec<PasswordRequest>>,
+}
+
+impl Passwords {
+    fn new(network: Linked<NetworkLink>) -> Self {
+        let answered = create_signal(Vec::<PasswordRequestId>::new());
+        let waiting = create_memo(move || {
+            answered.with(|answered| {
+                network.data.with(|state| {
+                    state
+                        .password_requests
+                        .iter()
+                        .filter(|request| !answered.contains(&request.id))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+            })
+        });
+
+        create_effect(move || {
+            network.data.with(|state| {
+                let pending = |id: &PasswordRequestId| {
+                    state
+                        .password_requests
+                        .iter()
+                        .any(|request| request.id == *id)
+                };
+
+                answered.update(|answered| answered.retain(pending));
+            })
+        });
+
+        Self { answered, waiting }
+    }
 }
 
 /// The idle inhibitor: ashell's own, since other clients' cannot be seen.
@@ -46,16 +94,87 @@ struct Idle {
 }
 
 impl Settings {
-    pub fn new(config: Memo<SettingsConfig>) -> Self {
-        Self {
+    pub fn new(config: Memo<SettingsConfig>, panels: BarPanels) -> Self {
+        let network = link();
+        let settings = Self {
             config,
             upower: link(),
             audio: link(),
             bluetooth: link(),
             brightness: link(),
+            network,
+            airplane: link(),
             idle: Idle::new(),
             asked: std::array::from_fn(|_| Asked::new()),
-        }
+            passwords: Passwords::new(network),
+        };
+
+        settings.ask_for_passwords(panels);
+        settings
+    }
+
+    /// Shows the Wi-Fi passwords NetworkManager and iwd ask for in the panel,
+    /// as ashell does. They are listened to while a bar has a zone that opens
+    /// the panel, and for `SETTLE` after the last one goes, so that bars made
+    /// again keep them. One that comes while the panel is closed opens it on
+    /// its page, and once none is left the panel closes again, unless it was
+    /// open already. Closing a panel opened for a request declines it, as ashell
+    /// does, so another agent can answer: a click meant for another app closes
+    /// it too. Closing one the user opened cancels it; a panel gone with its
+    /// bar opens again. With `wifi_password_agent` off none is listened to. A panel opened
+    /// for a request takes the keyboard only once clicked.
+    fn ask_for_passwords(self, panels: BarPanels) {
+        let network = self.network;
+
+        let reachable = create_memo(move || panels.reachable(Panel::Settings));
+        let listening = create_signal(false);
+        let waiting = self.passwords.waiting;
+        let oldest = create_memo(move || waiting.with(|waiting| waiting.first().map(|r| r.id)));
+        let showing = create_memo(move || panels.showing(Panel::Settings));
+        let opened_for = create_signal(None::<PanelAt>);
+        let seen = create_signal(None::<PanelAt>);
+
+        // A timer belongs to the effect's run: the next run cancels it.
+        let agent = self.config;
+        create_effect(move || {
+            if !agent.with(|config| config.wifi_password_agent) {
+                listening.set(false);
+            } else if reachable.get() {
+                listening.set(true);
+            } else {
+                set_timeout(SETTLE, move || listening.set(false));
+            }
+        });
+        create_effect(move || network.commands.send(NetworkCall::Listen(listening.get())));
+
+        create_effect(move || {
+            let showing = showing.get();
+
+            match (oldest.get(), showing) {
+                (None, _) => {
+                    seen.set(None);
+                    if let Some(at) = opened_for.get_untracked() {
+                        opened_for.set(None);
+                        panels.close(at);
+                    }
+                }
+                (Some(_), Some(at)) => seen.set(Some(at)),
+                (Some(oldest), None) => {
+                    let dismissed = seen.get_untracked().filter(|&at| panels.seated(at));
+                    let by_itself = dismissed.is_some() && dismissed == opened_for.get_untracked();
+
+                    seen.set(None);
+                    opened_for.set(None);
+                    if by_itself {
+                        self.reply_password(oldest, PasswordReply::Decline);
+                    } else if dismissed.is_some() {
+                        self.reply_password(oldest, PasswordReply::Cancel);
+                    } else if reachable.get() {
+                        opened_for.set(panels.open(Panel::Settings));
+                    }
+                }
+            }
+        });
     }
 
     pub fn item(self, item: &Item) -> ItemView {
@@ -80,7 +199,104 @@ impl Settings {
             TOGGLE_MICROPHONE_MUTE => self.audio.commands.send(Sound::Input.toggle_mute()),
             MICROPHONE_UP => self.step_volume(Sound::Input, true),
             MICROPHONE_DOWN => self.step_volume(Sound::Input, false),
+            TOGGLE_WIFI => self.toggle_wifi(),
+            TOGGLE_AIRPLANE => self.toggle_airplane(),
             _ => {}
+        }
+    }
+
+    fn send_network(self, command: NetworkCommand) {
+        self.network.commands.send(NetworkCall::Command(command));
+    }
+
+    fn reply_password(self, id: PasswordRequestId, reply: PasswordReply) {
+        self.passwords.answered.update(|answered| answered.push(id));
+        self.network.commands.send(NetworkCall::Reply(id, reply));
+    }
+
+    /// On or off from the state shown, so a quick second press does what it
+    /// shows.
+    pub(super) fn toggle_wifi(self) {
+        let [wifi, _] = self.radios();
+
+        if let Some(on) = wifi {
+            self.send_network(NetworkCommand::SetWiFi(!on));
+        }
+    }
+
+    /// Whether Wi-Fi and Bluetooth are on, `None` without the radio.
+    fn radios(self) -> [Option<bool>; 2] {
+        let wifi = self.network.data.with(|state| {
+            state
+                .data
+                .as_ref()
+                .filter(|data| data.wifi_present)
+                .map(|data| data.wifi_enabled)
+        });
+        let bluetooth = self.bluetooth.data.with(|data| match data.state {
+            BluetoothState::Unavailable => None,
+            BluetoothState::Active => Some(true),
+            BluetoothState::Inactive => Some(false),
+        });
+
+        [wifi, bluetooth]
+    }
+
+    /// Without write access to `/dev/rfkill`, airplane mode turns the radios
+    /// off through their own daemons instead, as ashell's: whether they all
+    /// are, `None` without any.
+    fn radios_off(self) -> Option<bool> {
+        let radios = self.radios();
+
+        radios
+            .iter()
+            .any(Option::is_some)
+            .then(|| !radios.contains(&Some(true)))
+    }
+
+    fn rfkill_changes(self) -> bool {
+        self.airplane.data.with(|data| data.can_change())
+    }
+
+    /// On while rfkill says so, or, when it can't be changed, while the radios
+    /// are all off.
+    pub(super) fn airplane_on(self) -> bool {
+        self.airplane.data.with(|data| data.is_on())
+            || (!self.rfkill_changes() && self.radios_off() == Some(true))
+    }
+
+    /// Whether airplane mode can be turned on or off from here.
+    pub(super) fn airplane_changes(self) -> bool {
+        self.rfkill_changes() || self.radios_off().is_some()
+    }
+
+    /// As ashell's: on or off from the state shown, not from the one the
+    /// switches are in once the command runs, so a quick second press does
+    /// what it shows.
+    pub(super) fn toggle_airplane(self) {
+        if self.rfkill_changes() {
+            let target = self
+                .airplane
+                .data
+                .with_untracked(|data| data.target(AirplaneCommand::Toggle));
+            if let Some(enable) = target {
+                self.airplane.commands.send(AirplaneCommand::Set(enable));
+            }
+            return;
+        }
+
+        if self.radios_off().is_none() {
+            return;
+        }
+        let enable = !self.airplane_on();
+        let [wifi, bluetooth] = self.radios();
+        if wifi == Some(enable) {
+            self.send_network(NetworkCommand::SetWiFi(!enable));
+        }
+        if bluetooth == Some(enable) {
+            self.bluetooth
+                .commands
+                .send(BluetoothCommand::SetPowered(!enable));
         }
     }
 
@@ -336,6 +552,10 @@ impl Idle {
     }
 }
 
+/// How long the bars may all be gone, as while they are made again, before
+/// the password requests are left to other agents.
+const SETTLE: Duration = Duration::from_secs(3);
+
 const NEXT_POWER_PROFILE: &str = "next_power_profile";
 const TOGGLE_BLUETOOTH: &str = "toggle_bluetooth";
 const TOGGLE_IDLE_INHIBITOR: &str = "toggle_idle_inhibitor";
@@ -347,6 +567,8 @@ const VOLUME_DOWN: &str = "volume_down";
 const TOGGLE_MICROPHONE_MUTE: &str = "toggle_microphone_mute";
 const MICROPHONE_UP: &str = "microphone_up";
 const MICROPHONE_DOWN: &str = "microphone_down";
+const TOGGLE_WIFI: &str = "toggle_wifi";
+const TOGGLE_AIRPLANE: &str = "toggle_airplane";
 
 pub const SPEC: Spec = Spec {
     actions,
@@ -366,6 +588,8 @@ fn actions(id: ItemId) -> &'static [&'static str] {
         ItemId::Brightness => &[BRIGHTNESS_UP, BRIGHTNESS_DOWN],
         ItemId::Volume => &[TOGGLE_MUTE, VOLUME_UP, VOLUME_DOWN],
         ItemId::Microphone => &[TOGGLE_MICROPHONE_MUTE, MICROPHONE_UP, MICROPHONE_DOWN],
+        ItemId::Network => &[TOGGLE_WIFI],
+        ItemId::Airplane => &[TOGGLE_AIRPLANE],
         _ => &[],
     }
 }

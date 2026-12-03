@@ -15,6 +15,7 @@ use std::rc::Rc;
 use guido::prelude::*;
 use toml::Table;
 
+use crate::bar::BarPanels;
 use crate::config::{Config, Gestures, Item, ItemId, Panel};
 use configurator::Configurator;
 use privacy::Privacy;
@@ -163,6 +164,12 @@ impl ClosePanel {
     }
 }
 
+/// Whether the panel open in a bar was opened by a module's request rather
+/// than by the user: it then takes the keyboard only once clicked, so what
+/// the user types elsewhere does not land in it.
+#[derive(Clone, Copy)]
+pub struct PanelRequested(pub Signal<bool>);
+
 /// An item as its module draws it.
 pub struct ItemView {
     pub view: Container,
@@ -235,36 +242,60 @@ pub struct Modules {
     settings: Settings,
     privacy: Privacy,
     configurator: Configurator,
+    panels: BarPanels,
 }
 
 impl Modules {
     pub fn new(config: Signal<Config>) -> Self {
+        let panels = BarPanels::new();
+
         Self {
             tempo: Tempo::new(create_memo(move || {
                 config.with(|c| c.modules.tempo.clone())
             })),
-            settings: Settings::new(create_memo(move || {
-                config.with(|c| c.modules.settings.clone())
-            })),
+            settings: Settings::new(
+                create_memo(move || config.with(|c| c.modules.settings.clone())),
+                panels,
+            ),
             privacy: Privacy::new(),
             configurator: Configurator::new(config),
+            panels,
         }
     }
 
     /// Tempo at `now`, its weather a sample week's, for pictures.
     #[cfg(test)]
     pub fn fixed(config: Signal<Config>, now: chrono::NaiveDateTime) -> Self {
+        Self::fixed_with(
+            config,
+            now,
+            crate::services::fixed(settings::sample::network()),
+        )
+    }
+
+    /// As [`fixed`](Self::fixed), the network `network`.
+    #[cfg(test)]
+    pub fn fixed_with(
+        config: Signal<Config>,
+        now: chrono::NaiveDateTime,
+        network: crate::services::Linked<crate::services::NetworkLink>,
+    ) -> Self {
+        let panels = BarPanels::new();
+
         Self {
             tempo: Tempo::fixed(
                 create_memo(move || config.with(|c| c.modules.tempo.clone())),
                 now,
                 Some(tempo::sample::weather(now)),
             ),
-            settings: settings::sample::settings(create_memo(move || {
-                config.with(|c| c.modules.settings.clone())
-            })),
+            settings: settings::sample::settings(
+                create_memo(move || config.with(|c| c.modules.settings.clone())),
+                panels,
+                network,
+            ),
             privacy: Privacy::fixed(Default::default()),
             configurator: Configurator::new(config),
+            panels,
         }
     }
 
@@ -275,6 +306,10 @@ impl Modules {
             privacy: Privacy::in_use(),
             ..self
         }
+    }
+
+    pub fn panels(self) -> BarPanels {
+        self.panels
     }
 
     /// Opens the config window `how`, unless it is open already.

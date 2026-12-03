@@ -16,6 +16,9 @@ pub struct SettingsConfig {
     pub max_volume: u32,
     /// The percent a step of the volume or the microphone moves.
     pub volume_step: u32,
+    /// Whether the Wi-Fi passwords NetworkManager and iwd ask for are
+    /// answered here, or left to other agents.
+    pub wifi_password_agent: bool,
 }
 
 impl Default for SettingsConfig {
@@ -30,6 +33,7 @@ impl Default for SettingsConfig {
             logout: Some("loginctl kill-user $(whoami)".into()),
             max_volume: 100,
             volume_step: 5,
+            wifi_password_agent: true,
         }
     }
 }
@@ -49,6 +53,13 @@ impl SettingsConfig {
                 "reboot" => command(&mut config.reboot, value),
                 "shutdown" => command(&mut config.shutdown, value),
                 "logout" => command(&mut config.logout, value),
+                "wifi_password_agent" => match value.as_bool() {
+                    Some(on) => {
+                        config.wifi_password_agent = on;
+                        None
+                    }
+                    None => Some("expected true or false".into()),
+                },
                 _ => Some("unknown key, ignored".into()),
             };
 
@@ -124,6 +135,16 @@ reboot = "  "
                 "settings.reboot: expected a command",
                 "settings.sleep: unknown key, ignored"
             ]
+        );
+    }
+
+    #[test]
+    fn the_password_agent_can_be_left_to_another() {
+        assert!(SettingsConfig::default().wifi_password_agent);
+        assert!(!read("wifi_password_agent = false").0.wifi_password_agent);
+        assert_eq!(
+            read("wifi_password_agent = 1").1,
+            ["settings.wifi_password_agent: expected true or false"]
         );
     }
 

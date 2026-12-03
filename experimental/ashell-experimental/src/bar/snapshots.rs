@@ -1,11 +1,13 @@
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use guido::prelude::*;
 use guido::testing::Headless;
 use styletto::provide_ui;
 
-use super::{NodeId, Opened, State, placed, view_with};
+use super::{BarKey, BarPanels, NodeId, Opened, State, placed, view_with};
 use crate::config::{self, Bar, Config, Panel};
 use crate::modules::Modules;
 
@@ -25,6 +27,7 @@ struct Scene {
     surface: SurfaceId,
     bar: Bar,
     state: State,
+    panels: Rc<Cell<Option<BarPanels>>>,
     clock: Instant,
     size: (u32, u32),
     scale: u32,
@@ -49,9 +52,13 @@ impl Default for Look {
 }
 
 impl Scene {
+    /// With the sample modules: a scene never reaches the machine's
+    /// services.
     fn new(text: &str) -> Option<Self> {
         crate::i18n::init();
-        Self::build(text, Look::default(), Modules::new)
+        Self::build(text, Look::default(), |config| {
+            Modules::fixed(config, site_now())
+        })
     }
 
     fn build(
@@ -77,6 +84,8 @@ impl Scene {
         let state = State::new();
 
         let drawn = bar.clone();
+        let made = Rc::new(Cell::new(None));
+        let slot = made.clone();
         // The whole surface drawn, not only where the bar shows.
         let mut surface_config = SurfaceConfig::new()
             .width(0)
@@ -88,9 +97,16 @@ impl Scene {
 
         let surface = app.surface(surface_config, move || {
             provide_ui(ui);
-            provide_context(modules(create_signal(config.clone()).read_only()));
+            let modules = modules(create_signal(config.clone()).read_only());
+            slot.set(Some(modules.panels()));
+            provide_context(modules);
 
-            view_with(&drawn, state)
+            let key = BarKey {
+                output: "eDP-1".into(),
+                index: 0,
+            };
+
+            view_with(&drawn, key, state)
         });
         app.configure(surface, size.0, size.1, scale as f32);
         app.enter_output(surface, output);
@@ -100,6 +116,7 @@ impl Scene {
             surface,
             bar,
             state,
+            panels: made,
             clock: Instant::now(),
             size,
             scale,
@@ -107,6 +124,10 @@ impl Scene {
         scene.run(Duration::from_millis(100));
 
         Some(scene)
+    }
+
+    fn panels(&self) -> BarPanels {
+        self.panels.get().expect("the bar is made")
     }
 
     fn step(&mut self) {
@@ -438,6 +459,8 @@ items = [
     { item = "volume", show = "always", style = "icon-value" },
     "microphone",
     "bluetooth",
+    "network",
+    "vpn",
     "peripheral_battery",
     "battery",
     "battery_time",
@@ -595,7 +618,7 @@ fn site_pictures() {
     site_picture(
         "settings-panel",
         SITE_SETTINGS_BAR,
-        (960, 540),
+        (960, 640),
         true,
         |scene| {
             open(scene, "status", Panel::Settings);
@@ -694,5 +717,339 @@ mod details_follow_the_pointer {
         bar.state.hovered(clock.0, false);
         bar.run(Duration::from_millis(500));
         assert_eq!(bar.state.details.get_untracked(), None);
+    }
+}
+
+/// A module opening its own panel from outside the bars.
+mod panels_open_from_outside {
+    use std::time::Duration;
+
+    use super::{Opened, Scene, zone_of};
+    use crate::config::Panel;
+
+    /// The clock's zone opens the settings panel through the battery in it,
+    /// and before the status zone.
+    const TWO_WAYS: &str = r#"
+[bar.main]
+end = [["clock", "status"]]
+
+[zone.clock]
+items = ["clock", "battery"]
+"#;
+
+    const MOMENT: Duration = Duration::from_millis(20);
+
+    fn at(zone: (usize, usize), panel: Panel) -> Opened {
+        Opened {
+            group: zone.0,
+            zone: zone.1,
+            panel,
+        }
+    }
+
+    #[test]
+    fn it_opens_where_it_was_last_opened_else_under_the_first_zone() {
+        let Some(mut bar) = Scene::new(TWO_WAYS) else {
+            return;
+        };
+        let panels = bar.panels();
+        let (clock, status) = (zone_of(&bar.bar, "clock"), zone_of(&bar.bar, "status"));
+
+        let opened = panels.open(Panel::Settings).expect("a zone opens it");
+        bar.run(MOMENT);
+        assert_eq!(
+            bar.state.opened.get_untracked(),
+            Some(at(clock, Panel::Settings))
+        );
+        assert_eq!(panels.showing(Panel::Settings), Some(opened));
+
+        panels.close(opened);
+        bar.run(MOMENT);
+        assert_eq!(bar.state.opened.get_untracked(), None);
+
+        bar.state.toggle(at(status, Panel::Settings));
+        bar.run(MOMENT);
+        bar.state.toggle(at(clock, Panel::Calendar));
+        bar.run(MOMENT);
+        bar.state.close();
+        panels.open(Panel::Settings);
+        bar.run(MOMENT);
+        assert_eq!(
+            bar.state.opened.get_untracked(),
+            Some(at(status, Panel::Settings))
+        );
+    }
+
+    #[test]
+    fn closing_leaves_a_panel_the_request_did_not_open() {
+        let Some(mut bar) = Scene::new(TWO_WAYS) else {
+            return;
+        };
+        let panels = bar.panels();
+        let status = zone_of(&bar.bar, "status");
+
+        let opened = panels.open(Panel::Settings).expect("a zone opens it");
+        bar.run(MOMENT);
+        bar.state.toggle(at(status, Panel::Settings));
+        bar.run(MOMENT);
+
+        panels.close(opened);
+        bar.run(MOMENT);
+        assert_eq!(
+            bar.state.opened.get_untracked(),
+            Some(at(status, Panel::Settings))
+        );
+    }
+
+    #[test]
+    fn a_request_over_the_users_panel_gives_it_back_once_closed() {
+        let Some(mut bar) = Scene::new(TWO_WAYS) else {
+            return;
+        };
+        let panels = bar.panels();
+        let clock = zone_of(&bar.bar, "clock");
+
+        bar.state.toggle(at(clock, Panel::Calendar));
+        bar.run(MOMENT);
+        let opened = panels.open(Panel::Settings).expect("a zone opens it");
+        bar.run(MOMENT);
+        assert_eq!(
+            bar.state.opened.get_untracked(),
+            Some(at(clock, Panel::Settings))
+        );
+        assert!(bar.state.requested.get_untracked());
+
+        panels.close(opened);
+        bar.run(MOMENT);
+        assert_eq!(
+            bar.state.opened.get_untracked(),
+            Some(at(clock, Panel::Calendar))
+        );
+        assert!(!bar.state.requested.get_untracked());
+    }
+
+    #[test]
+    fn a_panel_no_zone_opens_opens_nowhere() {
+        let Some(bar) = Scene::new("[bar.main]\nend = [\"clock\"]") else {
+            return;
+        };
+        let panels = bar.panels();
+
+        assert_eq!(panels.open(Panel::Settings), None);
+    }
+}
+
+/// The settings panel and the Wi-Fi passwords a daemon asks for, the
+/// network a sample whose requests a test sets and whose commands it reads.
+mod password_requests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use ashell_services::network::{PasswordReply, PasswordRequest, PasswordRequestId};
+    use guido::prelude::*;
+
+    use super::{Look, Opened, Scene, site_now, zone_of};
+    use crate::config::Panel;
+    use crate::modules::Modules;
+    use crate::modules::settings::sample;
+    use crate::services::{NetworkCall, NetworkState, recorded};
+
+    /// The clock's zone opens the calendar, the status zone the settings.
+    const BAR: &str = r#"
+[bar.main]
+end = [["clock", "status"]]
+"#;
+
+    const MOMENT: Duration = Duration::from_millis(50);
+
+    struct Asked {
+        scene: Scene,
+        network: RwSignal<NetworkState>,
+        calls: Arc<Mutex<Vec<NetworkCall>>>,
+    }
+
+    impl Asked {
+        fn new() -> Option<Self> {
+            crate::i18n::init();
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let made = Rc::new(Cell::new(None));
+
+            let scene = {
+                let (calls, made) = (calls.clone(), made.clone());
+
+                Scene::build(BAR, Look::default(), move |config| {
+                    let network = create_signal(sample::network());
+                    made.set(Some(network));
+
+                    Modules::fixed_with(
+                        config,
+                        site_now(),
+                        recorded(network.read_only(), calls.clone()),
+                    )
+                })?
+            };
+            let network = made.get().expect("the bar is made");
+
+            Some(Self {
+                scene,
+                network,
+                calls,
+            })
+        }
+
+        fn request(&mut self, ids: &[u64]) {
+            self.network.update(|state| {
+                state.password_requests = ids
+                    .iter()
+                    .map(|&id| PasswordRequest {
+                        id: PasswordRequestId::for_tests(id),
+                        ssid: "Neighbours".into(),
+                    })
+                    .collect()
+            });
+            self.scene.run(MOMENT);
+        }
+
+        fn at(&self, zone: &str, panel: Panel) -> Opened {
+            let (group, zone) = zone_of(&self.scene.bar, zone);
+
+            Opened { group, zone, panel }
+        }
+
+        fn opened(&self) -> Option<Opened> {
+            self.scene.state.opened.get_untracked()
+        }
+
+        /// Whether a command the service received, waited for a while, is
+        /// one `is` takes.
+        fn sent(&self, is: impl Fn(&NetworkCall) -> bool) -> bool {
+            let until = Instant::now() + Duration::from_secs(2);
+
+            while Instant::now() < until {
+                if self.calls.lock().unwrap().iter().any(&is) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+
+            false
+        }
+    }
+
+    fn cancelled(id: u64) -> impl Fn(&NetworkCall) -> bool {
+        move |call| {
+            matches!(
+                call,
+                NetworkCall::Reply(asked, PasswordReply::Cancel)
+                    if *asked == PasswordRequestId::for_tests(id)
+            )
+        }
+    }
+
+    fn declined(id: u64) -> impl Fn(&NetworkCall) -> bool {
+        move |call| {
+            matches!(
+                call,
+                NetworkCall::Reply(asked, PasswordReply::Decline)
+                    if *asked == PasswordRequestId::for_tests(id)
+            )
+        }
+    }
+
+    #[test]
+    fn a_request_opens_the_panel_without_taking_the_keyboard() {
+        let Some(mut asked) = Asked::new() else {
+            return;
+        };
+
+        assert!(asked.sent(|call| matches!(call, NetworkCall::Listen(true))));
+        assert_eq!(asked.opened(), None);
+
+        asked.request(&[1]);
+
+        assert_eq!(asked.opened(), Some(asked.at("status", Panel::Settings)));
+        assert!(asked.scene.state.requested.get_untracked());
+    }
+
+    #[test]
+    fn the_panel_opened_for_a_request_closes_once_it_is_answered() {
+        let Some(mut asked) = Asked::new() else {
+            return;
+        };
+
+        asked.request(&[1]);
+        asked.request(&[]);
+
+        assert_eq!(asked.opened(), None);
+    }
+
+    #[test]
+    fn closing_a_panel_opened_for_the_request_declines_it_and_it_does_not_come_back() {
+        let Some(mut asked) = Asked::new() else {
+            return;
+        };
+
+        asked.request(&[1]);
+        asked.scene.state.close();
+        asked.scene.run(MOMENT);
+
+        assert!(asked.sent(declined(1)));
+        asked.scene.run(MOMENT);
+        assert_eq!(asked.opened(), None);
+
+        asked.request(&[1, 2]);
+        assert_eq!(asked.opened(), Some(asked.at("status", Panel::Settings)));
+    }
+
+    #[test]
+    fn closing_a_panel_the_user_opened_cancels_the_request() {
+        let Some(mut asked) = Asked::new() else {
+            return;
+        };
+
+        asked
+            .scene
+            .state
+            .toggle(asked.at("status", Panel::Settings));
+        asked.scene.run(MOMENT);
+        asked.request(&[1]);
+        asked.scene.state.close();
+        asked.scene.run(MOMENT);
+
+        assert!(asked.sent(cancelled(1)));
+    }
+
+    #[test]
+    fn a_panel_the_user_opened_stays_open_and_keeps_the_keyboard() {
+        let Some(mut asked) = Asked::new() else {
+            return;
+        };
+        let settings = asked.at("status", Panel::Settings);
+
+        asked.scene.state.toggle(settings);
+        asked.scene.run(MOMENT);
+        asked.request(&[1]);
+        asked.request(&[]);
+
+        assert_eq!(asked.opened(), Some(settings));
+        assert!(!asked.scene.state.requested.get_untracked());
+    }
+
+    #[test]
+    fn a_panel_a_request_replaced_comes_back() {
+        let Some(mut asked) = Asked::new() else {
+            return;
+        };
+        let calendar = asked.at("clock", Panel::Calendar);
+
+        asked.scene.state.toggle(calendar);
+        asked.scene.run(MOMENT);
+        asked.request(&[1]);
+        assert_eq!(asked.opened(), Some(asked.at("status", Panel::Settings)));
+
+        asked.request(&[]);
+        assert_eq!(asked.opened(), Some(calendar));
     }
 }
