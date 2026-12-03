@@ -8,8 +8,9 @@ second row of details shown on hover, and what a click on it opens. An item
 is one piece of information: the battery, the time, the window's title.
 
 {% <note kind="info" title="Placeholders"> %}
-The items of [`tempo`](@/docs/rolling/configuration/tempo.md) and
-[`settings`](@/docs/rolling/configuration/settings.md) are drawn, with their
+The items of [`tempo`](@/docs/rolling/configuration/tempo.md),
+[`settings`](@/docs/rolling/configuration/settings.md) and
+[`privacy`](@/docs/rolling/configuration/privacy.md) are drawn, with their
 `show`, `open` and gestures. The others are left out of a zone that has
 items drawn; a zone none of whose items is drawn yet is one placeholder with
 its name, and its details show a placeholder for each item, sized like the
@@ -26,7 +27,7 @@ Naming a zone in a node uses its defaults:
 | `window` | `window` | `launcher_button`, `window_list` | nothing |
 | `media` | `media` | `media_details` | `media` |
 | `clock` | `weather`, `date`, `clock`, `notifications` | `date`, `forecast`, `notices` | `calendar` |
-| `status` | `privacy`, `airplane`, `dnd`, `idle_inhibitor`, `power_profile`, `volume`, `microphone`, `bluetooth`, `network`, `vpn`, `battery` | `system`, `updates`, `battery_time` | `settings` |
+| `status` | `airplane`, `dnd`, `idle_inhibitor`, `power_profile`, `volume`, `microphone`, `bluetooth`, `network`, `vpn`, `battery` | `system`, `updates`, `battery_time` | `settings` |
 | `privacy` | `privacy` | | nothing |
 | `system` | `cpu`, `memory`, `temperature` | | `system` |
 | `tray` | `tray` | | nothing |
@@ -53,7 +54,7 @@ open  = "system"
 | --- | ------ | ------------ |
 | `items` | a list of items | The resting row, in the order written. |
 | `details` | a list of items | The row shown on hover; empty for none. |
-| `open` | a panel, `"config"`, or `"none"` | What a click on the zone does: `"config"` opens the config window. |
+| `open` | a panel, `"config"`, or `"none"` | What a click on the zone does: `"config"` opens the config window; with `"none"` the zone doesn't light up under the pointer, only its items do. |
 
 A zone that is not placed in any node is reported, and not shown.
 
@@ -95,7 +96,9 @@ The items, with when they show and what they open by default:
 | `config` | always | the config window |
 
 An item with nothing to show never shows, whatever its `show`: no window
-focused, no battery, the weather not fetched yet. `notable` is about an item
+focused, no battery, the weather not fetched yet. A zone that opens nothing
+takes no room while none of its items shows, and a group of such zones
+alone, island and all; one that opens a panel stays, to be clicked. `notable` is about an item
 that has something to show, and shows it only when it is worth seeing: a
 player playing, many updates waiting. What it means item by item is still
 being settled.

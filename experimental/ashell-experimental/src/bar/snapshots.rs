@@ -417,6 +417,13 @@ details = ["forecast"]
 items = [{ item = "forecast", hours = 4 }]
 "#;
 
+/// A bar of the privacy item alone.
+const SITE_PRIVACY_BAR: &str = r#"
+[bar.main]
+padding = "s2"
+end     = ["privacy"]
+"#;
+
 /// A bar of the settings module's items, each one shown.
 const SITE_SETTINGS_BAR: &str = r#"
 [bar.main]
@@ -494,6 +501,19 @@ fn cut_to_drawn(frame: &::image::RgbaImage, margin: u32) -> ::image::RgbaImage {
 /// A scene of the site, on a desktop of `size` with nothing behind, in each
 /// theme, `show` putting it in the state pictured.
 fn site_picture(name: &str, bar: &str, size: (u32, u32), cut: bool, show: fn(&mut Scene)) {
+    site_picture_of(name, bar, size, cut, |modules| modules, show);
+}
+
+/// A scene of the site as `site_picture`'s, its modules as `modules` makes
+/// them from the fixed ones.
+fn site_picture_of(
+    name: &str,
+    bar: &str,
+    size: (u32, u32),
+    cut: bool,
+    modules: fn(Modules) -> Modules,
+    show: fn(&mut Scene),
+) {
     let dir = out_dir().join("site");
 
     std::fs::create_dir_all(&dir).unwrap();
@@ -504,8 +524,8 @@ fn site_picture(name: &str, bar: &str, size: (u32, u32), cut: bool, show: fn(&mu
             scale: 2,
             backdrop: Some(Color::TRANSPARENT),
         };
-        let Some(mut scene) = Scene::build(&site_config(mode, bar), look, |config| {
-            Modules::fixed(config, site_now())
+        let Some(mut scene) = Scene::build(&site_config(mode, bar), look, move |config| {
+            modules(Modules::fixed(config, site_now()))
         }) else {
             return;
         };
@@ -537,8 +557,8 @@ fn open(scene: &mut Scene, zone: &str, panel: Panel) {
 }
 
 /// The pictures of the site: the ways a panel opens, for the panels' page,
-/// tempo's items and calendar, and the settings items and panel, for their
-/// own. The desktop they sit on is the page's.
+/// tempo's items and calendar, the settings items and panel, and the privacy
+/// item, for their own. The desktop they sit on is the page's.
 #[test]
 #[ignore = "draws the site's pictures, asserts nothing"]
 fn site_pictures() {
@@ -580,6 +600,15 @@ fn site_pictures() {
         |scene| {
             open(scene, "status", Panel::Settings);
         },
+    );
+
+    site_picture_of(
+        "privacy-items",
+        SITE_PRIVACY_BAR,
+        (960, 160),
+        true,
+        Modules::privacy_in_use,
+        |_| {},
     );
 }
 

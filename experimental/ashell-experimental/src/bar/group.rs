@@ -131,14 +131,20 @@ pub(super) fn view(id: NodeId, ctx: &Ctx) -> Container {
         },
     );
 
-    hosting_details(
+    let view = hosting_details(
         holder,
         Outline::Own,
         ctx,
         move |group, placed| group == id && placed.group.host == Host::None,
         move || shape_ref.layout_rect().get_untracked(),
     )
-    .child(shape)
+    .child(shape);
+
+    // With none of its zones showing, it takes no room, island and all.
+    match items::shows(group.zones(), ctx.modules) {
+        Some(shows) => view.visible(shows),
+        None => view,
+    }
 }
 
 /// `outline`: how the holder it comes out in outlines what merges in it,
@@ -363,12 +369,14 @@ fn rest(group: &Node, state: State, refs: &Refs, modules: Modules) -> Container 
                 .map(|(index, zone)| {
                     let (open, has_details) = (zone.open, !zone.details.is_empty());
                     let opens = opens(state, modules, id, index);
-                    let click = {
+                    // A zone that opens nothing is not pressed: its items alone answer the
+                    // pointer.
+                    let click = (open != Open::Nothing).then(|| {
                         let opens = opens.clone();
-                        move || opens(open)
-                    };
+                        Callback::new(move || opens(open))
+                    });
 
-                    let content = items::zone(&zone.items, open, modules, opens, click.clone())
+                    let content = items::zone(&zone.items, open, modules, opens, click)
                         .unwrap_or_else(|| container().child(placeholder::zone(&zone.name, click)));
 
                     let mut pill = container()

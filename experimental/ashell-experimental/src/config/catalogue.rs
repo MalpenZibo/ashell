@@ -192,7 +192,7 @@ items! {
     Memory = "memory", Notable, System, -;
     Temperature = "temperature", Notable, System, -;
     Disk = "disk", Notable, System, -;
-    Privacy = "privacy", Notable, -, -;
+    Privacy = "privacy", Notable, -, Privacy;
     Airplane = "airplane", Notable, Settings, -;
     Dnd = "dnd", Notable, Settings, -;
     IdleInhibitor = "idle_inhibitor", Notable, Settings, Settings;
@@ -275,7 +275,6 @@ pub fn builtin_zone(name: &str) -> Option<ZoneDefaults> {
         ),
         "status" => zone(
             &[
-                Privacy,
                 Airplane,
                 Dnd,
                 IdleInhibitor,
