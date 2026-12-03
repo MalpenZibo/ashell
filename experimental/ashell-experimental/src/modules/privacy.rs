@@ -53,7 +53,7 @@ impl Privacy {
     pub fn in_use() -> Self {
         use service::{ApplicationNode, Media, PrivacyData};
 
-        Self::fixed(PrivacyData::with(
+        Self::fixed(PrivacyData::new(
             vec![
                 ApplicationNode {
                     id: 1,
@@ -134,7 +134,7 @@ mod tests {
             show: Show::States(vec![MICROPHONE]),
             ..Item::new(ItemId::Privacy)
         };
-        let camera = Privacy::fixed(ashell_services::privacy::PrivacyData::with(Vec::new(), 1));
+        let camera = Privacy::fixed(ashell_services::privacy::PrivacyData::new(Vec::new(), 1));
 
         assert!(camera.item(&item).shown.get());
         assert!(!camera.item(&microphone).shown.get());

@@ -98,10 +98,11 @@ The items, with when they show and what they open by default:
 An item with nothing to show never shows, whatever its `show`: no window
 focused, no battery, the weather not fetched yet. A zone that opens nothing
 takes no room while none of its items shows, and a group of such zones
-alone, island and all; one that opens a panel stays, to be clicked. `notable` is about an item
-that has something to show, and shows it only when it is worth seeing: a
-player playing, many updates waiting. What it means item by item is still
-being settled.
+alone, island and all, unless a panel or the details came out of it; one
+that opens a panel stays, to be clicked. `notable` is about an item that
+has something to show, and shows it only when it is worth seeing: a player
+playing, many updates waiting. What it means item by item is still being
+settled.
 
 An item with states, as its module lists them, can be shown in some of them
 only: `show` is then the list, and the item shows while it is in any one of

@@ -262,6 +262,18 @@ impl State {
         self.opened.set(next);
     }
 
+    /// Whether a panel or the details come out of `group`, or of its zone
+    /// at `zone`.
+    pub fn hosts(&self, group: NodeId, zone: Option<usize>) -> bool {
+        let at = |g: NodeId, z: usize| g == group && zone.is_none_or(|zone| z == zone);
+
+        self.opened
+            .with(|opened| opened.is_some_and(|opened| at(opened.group, opened.zone)))
+            || self
+                .details
+                .with(|details| details.is_some_and(|(g, z)| at(g, z)))
+    }
+
     pub fn close(&self) {
         self.opened.set(None);
     }
