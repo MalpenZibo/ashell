@@ -45,16 +45,12 @@ pub struct PrivacyData {
 }
 
 impl PrivacyData {
-    fn new(webcam_access: i32) -> Self {
-        Self::with(Vec::new(), webcam_access)
-    }
-
-    /// The streams `nodes` capturing, and `webcam_users` handles open on the
+    /// The streams `nodes` capturing, and `webcam_access` handles open on the
     /// webcams.
-    pub fn with(nodes: Vec<ApplicationNode>, webcam_users: i32) -> Self {
+    pub fn new(nodes: Vec<ApplicationNode>, webcam_access: i32) -> Self {
         Self {
             nodes,
-            webcam_access: webcam_users,
+            webcam_access,
             webcam_hidden: 0,
         }
     }
@@ -165,7 +161,7 @@ impl Privacy {
                 Box::new(pending::<PrivacyEvent>().boxed())
             });
 
-            let mut data = PrivacyData::new(webcam_users().await);
+            let mut data = PrivacyData::new(Vec::new(), webcam_users().await);
             if output.send(data.clone()).await.is_err() {
                 return;
             }

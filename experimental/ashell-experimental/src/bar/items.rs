@@ -21,13 +21,15 @@ pub(super) type Opens = Rc<dyn Fn(Open)>;
 /// The zone's resting row, its items drawn by their modules, or `None` while
 /// no module draws any of them: the zone is then its placeholder. One that
 /// opens nothing takes no room while none of its items shows; one that opens
-/// a panel stays, so the panel can always be reached.
+/// a panel stays, so the panel can always be reached, and so does one
+/// while `hosts`, a panel or the details coming out of it.
 pub(super) fn zone(
     items: &[Item],
     open: Open,
     modules: Modules,
     opens: Opens,
     click: Option<Callback>,
+    hosts: impl Fn() -> bool + 'static,
 ) -> Option<Container> {
     let (items, shown) = row(items, open, modules, opens);
 
@@ -39,7 +41,9 @@ pub(super) fn zone(
     let zone = if click.is_some() {
         zone
     } else {
-        zone.visible(create_memo(move || shown.iter().any(|shown| shown.get())))
+        zone.visible(create_memo(move || {
+            hosts() || shown.iter().any(|shown| shown.get())
+        }))
     };
 
     Some(zone.child(pill().on_click(click).children(items)))

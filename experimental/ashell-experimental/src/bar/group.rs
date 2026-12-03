@@ -142,7 +142,7 @@ pub(super) fn view(id: NodeId, ctx: &Ctx) -> Container {
 
     // With none of its zones showing, it takes no room, island and all.
     match items::shows(group.zones(), ctx.modules) {
-        Some(shows) => view.visible(shows),
+        Some(shows) => view.visible(create_memo(move || shows.get() || state.hosts(id, None))),
         None => view,
     }
 }
@@ -376,7 +376,10 @@ fn rest(group: &Node, state: State, refs: &Refs, modules: Modules) -> Container 
                         Callback::new(move || opens(open))
                     });
 
-                    let content = items::zone(&zone.items, open, modules, opens, click)
+                    let content =
+                        items::zone(&zone.items, open, modules, opens, click, move || {
+                            state.hosts(id, Some(index))
+                        })
                         .unwrap_or_else(|| container().child(placeholder::zone(&zone.name, click)));
 
                     let mut pill = container()

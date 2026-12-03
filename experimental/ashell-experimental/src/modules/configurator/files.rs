@@ -201,8 +201,7 @@ fn set_position(doc: &mut DocumentMut, position: Position) -> Option<()> {
 }
 
 /// Writes `layout` in the config, on the main bar's edge, in place of its
-/// bar: the rest is kept. A bar written by hand is kept aside first, in
-/// place of one kept before.
+/// bar: the rest is kept. A bar written by hand is kept aside first.
 pub fn choose(config: &Path, layout: &Layout, look: &UiConfig) -> Result<(), String> {
     let doc = read(config)?.unwrap_or_default();
     let position = edge(&doc).unwrap_or_default();
@@ -229,11 +228,12 @@ fn keep_aside(config: &Path, doc: &DocumentMut) -> Result<(), String> {
 /// lost: beside it, under the time it was replaced at,
 /// `ashell-experimental.custom.2026-12-02T10-41-05.toml`.
 fn back_up(file: &Path, custom: &str) -> Result<(), String> {
-    let Ok(kept) = std::fs::read_to_string(file) else {
-        return Ok(());
+    let kept = match std::fs::read_to_string(file) {
+        Ok(kept) => kept,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(format!("{}: {err}", file.display())),
     };
-    let kept = kept.strip_prefix(CUSTOM_HEADER).unwrap_or(&kept);
-    if toml::from_str::<toml::Table>(kept).ok() == toml::from_str::<toml::Table>(custom).ok() {
+    if toml::from_str::<toml::Table>(&kept).ok() == toml::from_str::<toml::Table>(custom).ok() {
         return Ok(());
     }
     let stamp = chrono::Local::now().format("%Y-%m-%dT%H-%M-%S").to_string();
@@ -336,7 +336,7 @@ fn tables(table: &mut Table, visit: &mut dyn FnMut(&mut Table)) {
 pub fn save_look(config: &Path, look: &UiConfig) -> Result<(), String> {
     let Some(mut doc) = read(config)? else {
         choose(config, &LAYOUTS[0], look)?;
-        return save_look(config, look);
+        return write(&folder(config).join(LOOK), &look_text(look)?);
     };
 
     if let Some(file) = imported(&doc, config) {
@@ -422,7 +422,7 @@ fn import_look(doc: &mut DocumentMut) {
     table.set_position(0);
     if doc
         .iter()
-        .any(|(_, item)| !item.is_table() || item.as_table().is_some_and(Table::is_dotted))
+        .any(|(_, item)| item.is_value() || item.as_table().is_some_and(Table::is_dotted))
     {
         blank_before(&mut table);
     }
