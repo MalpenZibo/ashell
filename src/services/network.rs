@@ -1,6 +1,6 @@
 use super::{ReadOnlyService, Service, ServiceEvent};
 use crate::{components::icons::StaticIcon, utils::IndicatorState};
-use ashell_services::network::{Band, Network, NetworkData};
+use ashell_services::network::{Network, NetworkData};
 use iced::{
     Subscription, Task,
     futures::{SinkExt, StreamExt, stream},
@@ -10,8 +10,8 @@ use log::{error, info, warn};
 use std::{any::TypeId, ops::Deref};
 
 pub use ashell_services::network::{
-    AccessPointData, ActiveConnectionInfo, ConnectivityState, KnownConnection, NetworkCommand,
-    PasswordReply, PasswordRequest, PasswordRequestId, PskOutcome, Redacted, Vpn,
+    AccessPointData, ActiveConnectionInfo, Band, ConnectivityState, NetworkCommand, PasswordReply,
+    PasswordRequest, PasswordRequestId, PskOutcome, Redacted, Vpn,
 };
 
 static WIFI_SIGNAL_ICONS: [StaticIcon; 6] = [
@@ -30,16 +30,6 @@ static WIFI_LOCK_SIGNAL_ICONS: [StaticIcon; 5] = [
     StaticIcon::WifiLock4,
     StaticIcon::WifiLock5,
 ];
-
-/// The label of the band `frequency` (in MHz) is in.
-pub fn frequency_band(frequency: u32) -> Option<&'static str> {
-    Band::from_frequency(frequency).map(|band| match band {
-        Band::TwoPointFourGhz => "2.4 GHz",
-        Band::FiveGhz => "5 GHz",
-        Band::SixGhz => "6 GHz",
-        Band::SixtyGhz => "60 GHz",
-    })
-}
 
 pub fn wifi_icon(signal: u8) -> StaticIcon {
     let clamped_signal = signal.min(100);

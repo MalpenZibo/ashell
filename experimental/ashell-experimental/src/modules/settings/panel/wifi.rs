@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use ashell_i18n::t;
 use ashell_services::network::{
-    AccessPointData, ActiveConnectionInfo, Band, NetworkCommand, NetworkData, PasswordReply,
-    PasswordRequest, PskOutcome, Redacted,
+    AccessPointData, Band, NetworkCommand, NetworkData, PasswordReply, PasswordRequest, PskOutcome,
+    Redacted,
 };
 use guido::prelude::*;
 use styletto::components::button::{Fill, Variant, button};
@@ -66,14 +66,8 @@ impl Wifi {
             in_use: create_memo(move || {
                 network.with(|state| {
                     state.data.as_ref().and_then(|data| {
-                        data.active_connections
-                            .iter()
-                            .find_map(|connection| match connection {
-                                ActiveConnectionInfo::WiFi { name, strength, .. } => {
-                                    Some((name.clone(), items::wifi_icon(*strength)))
-                                }
-                                _ => None,
-                            })
+                        data.active_wifi()
+                            .map(|wifi| (wifi.name.to_owned(), items::wifi_icon(wifi.strength)))
                     })
                 })
             }),
@@ -154,7 +148,7 @@ fn nearby(data: &NetworkData) -> Vec<Nearby> {
         .map(|(ap, known)| Nearby {
             ssid: ap.ssid.clone(),
             icon: items::wifi_icon(ap.strength),
-            band: Band::from_frequency(ap.frequency),
+            band: ap.band(),
             secured: !ap.public,
             connected: ap.working,
             known,
@@ -272,7 +266,7 @@ fn nearby_row(settings: Settings, stack: RwSignal<Vec<Page>>, network: Nearby) -
                 .then(|| icon(Icon::Lock, icon_box::SMALL.px(), look().color(|c| c.dim))),
         )
         .child(network.band.map(|band| {
-            typed(band_name(band), ty::LABEL_XSMALL)
+            typed(band.label(), ty::LABEL_XSMALL)
                 .color(look().eased(|c| c.sub))
                 .nowrap()
         }));
@@ -283,16 +277,6 @@ fn nearby_row(settings: Settings, stack: RwSignal<Vec<Page>>, network: Nearby) -
         .checked(network.connected)
         .trailing(trailing)
         .on_click(join)
-}
-
-fn band_name(band: Band) -> String {
-    match band {
-        Band::TwoPointFourGhz => "2.4 GHz",
-        Band::FiveGhz => "5 GHz",
-        Band::SixGhz => "6 GHz",
-        Band::SixtyGhz => "60 GHz",
-    }
-    .to_owned()
 }
 
 /// The access point of `ssid` in the last snapshot.

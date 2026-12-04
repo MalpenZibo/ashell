@@ -1,7 +1,7 @@
 //! The VPNs in the `settings` panel: their tile and their page.
 
 use ashell_i18n::t;
-use ashell_services::network::{KnownConnection, NetworkCommand, NetworkData, Vpn};
+use ashell_services::network::{NetworkCommand, Vpn};
 use guido::prelude::*;
 use styletto::Icon;
 use styletto::components::list::{row, scroll_list};
@@ -10,24 +10,6 @@ use styletto::components::toggle::toggle;
 
 use super::{Page, below_head, column, head, list_height, mark, push};
 use crate::modules::settings::Settings;
-
-pub(super) fn vpns(data: &NetworkData) -> impl Iterator<Item = &Vpn> {
-    data.known_connections
-        .iter()
-        .filter_map(|known| match known {
-            KnownConnection::Vpn(vpn) => Some(vpn),
-            _ => None,
-        })
-}
-
-/// The VPN profiles connected, told apart by their profile: two can share a
-/// name.
-fn connected_vpns(data: &NetworkData) -> Vec<Vpn> {
-    vpns(data)
-        .filter(|vpn| data.active_vpn(vpn).is_some())
-        .cloned()
-        .collect()
-}
 
 /// The VPN connected, how many are, or that none is.
 fn vpn_summary(connected: Memo<Vec<Vpn>>) -> Memo<String> {
@@ -44,7 +26,13 @@ fn connected_vpns_memo(settings: Settings) -> Memo<Vec<Vpn>> {
     let network = settings.network.data;
 
     create_memo(move || {
-        network.with(|state| state.data.as_ref().map(connected_vpns).unwrap_or_default())
+        network.with(|state| {
+            state
+                .data
+                .as_ref()
+                .map(|data| data.connected_vpns().cloned().collect())
+                .unwrap_or_default()
+        })
     })
 }
 
@@ -83,7 +71,7 @@ pub(super) fn page(settings: Settings, stack: RwSignal<Vec<Page>>) -> Container 
                 .data
                 .as_ref()
                 .map(|data| {
-                    vpns(data)
+                    data.vpns()
                         .map(|vpn| (vpn.clone(), data.active_vpn(vpn).is_some()))
                         .collect()
                 })
@@ -123,35 +111,4 @@ fn vpn_row(settings: Settings, vpn: Vpn, on: bool) -> impl Widget {
             toggle(on)
                 .on_toggle(move |_| settings.send_network(NetworkCommand::ToggleVpn(vpn.clone()))),
         )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_vpns_connected_are_the_profiles_of_the_active_ones() {
-        let data = crate::modules::settings::sample::network().data.unwrap();
-
-        let names: Vec<_> = connected_vpns(&data)
-            .into_iter()
-            .map(|vpn| vpn.name)
-            .collect();
-
-        assert_eq!(names, ["Work"]);
-    }
-
-    #[test]
-    fn vpns_of_the_same_name_are_told_apart_by_their_profile() {
-        let mut data = crate::modules::settings::sample::network().data.unwrap();
-        let mut twin = crate::modules::settings::sample::vpn("Work2");
-        twin.name = "Work".into();
-        data.known_connections
-            .push(KnownConnection::Vpn(twin.clone()));
-
-        let connected = connected_vpns(&data);
-
-        assert_eq!(connected, [crate::modules::settings::sample::vpn("Work")]);
-        assert!(!connected.contains(&twin));
-    }
 }
