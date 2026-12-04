@@ -266,7 +266,7 @@ fn tiles(settings: Settings, wifi: Wifi, stack: RwSignal<Vec<Page>>) -> Containe
             bluetooth
                 .with(|data| data.state != BluetoothState::Unavailable)
                 .then_some(Tile::Bluetooth),
-            network(|data| vpn::vpns(data).next().is_some()).then_some(Tile::Vpn),
+            network(|data| data.vpns().next().is_some()).then_some(Tile::Vpn),
             settings.airplane_changes().then_some(Tile::Airplane),
             upower
                 .with(|data| data.power_profile != PowerProfile::Unknown)

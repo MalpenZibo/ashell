@@ -42,7 +42,7 @@ fn access_point(ssid: &str, strength: u8, frequency: u32, public: bool) -> Acces
     }
 }
 
-pub fn vpn(name: &str) -> Vpn {
+fn vpn(name: &str) -> Vpn {
     Vpn {
         name: name.into(),
         path: format!("/vpn/{}", name.to_lowercase())

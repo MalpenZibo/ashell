@@ -198,6 +198,10 @@ pub struct AccessPointData {
 }
 
 impl AccessPointData {
+    pub fn band(&self) -> Option<Band> {
+        Band::from_frequency(self.frequency)
+    }
+
     /// The one in use first, so its SSID keeps its path, then by max bitrate,
     /// frequency and strength: higher is better.
     fn is_better(&self, other: &Self) -> bool {
@@ -246,6 +250,16 @@ impl Band {
             _ => None,
         }
     }
+
+    /// The band as it is written, as "5 GHz".
+    pub fn label(self) -> &'static str {
+        match self {
+            Band::TwoPointFourGhz => "2.4 GHz",
+            Band::FiveGhz => "5 GHz",
+            Band::SixGhz => "6 GHz",
+            Band::SixtyGhz => "60 GHz",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -271,6 +285,20 @@ impl ActiveConnectionInfo {
         match self {
             Self::Wired { name, .. } | Self::WiFi { name, .. } | Self::Vpn { name, .. } => name,
         }
+    }
+}
+
+/// The Wi-Fi connection in use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveWifi<'a> {
+    pub name: &'a str,
+    pub strength: u8,
+    pub frequency: u32,
+}
+
+impl ActiveWifi<'_> {
+    pub fn band(&self) -> Option<Band> {
+        Band::from_frequency(self.frequency)
     }
 }
 
@@ -302,6 +330,35 @@ impl NetworkData {
     /// See <https://github.com/MalpenZibo/ashell/issues/509> for IWD support.
     pub fn can_connect_once(&self, ssid: &str) -> bool {
         self.backend == Backend::NetworkManager && !self.is_known_ssid(ssid)
+    }
+
+    /// The Wi-Fi connection in use, if there is one.
+    pub fn active_wifi(&self) -> Option<ActiveWifi<'_>> {
+        self.active_connections.iter().find_map(|c| match c {
+            ActiveConnectionInfo::WiFi {
+                name,
+                strength,
+                frequency,
+            } => Some(ActiveWifi {
+                name,
+                strength: *strength,
+                frequency: *frequency,
+            }),
+            _ => None,
+        })
+    }
+
+    /// The saved VPN profiles.
+    pub fn vpns(&self) -> impl Iterator<Item = &Vpn> {
+        self.known_connections.iter().filter_map(|c| match c {
+            KnownConnection::Vpn(vpn) => Some(vpn),
+            _ => None,
+        })
+    }
+
+    /// The saved VPN profiles that are connected.
+    pub fn connected_vpns(&self) -> impl Iterator<Item = &Vpn> {
+        self.vpns().filter(|vpn| self.active_vpn(vpn).is_some())
     }
 
     /// The active connection of `vpn`, if it is connected.
@@ -1131,6 +1188,58 @@ mod tests {
             data.active_vpn(&vpn("/settings/2")),
             Some(&path("/active/7"))
         );
+    }
+
+    #[test]
+    fn the_active_wifi_is_the_wifi_connection_among_the_active_ones() {
+        let mut data = data(Vec::new());
+        assert_eq!(data.active_wifi(), None);
+
+        data.active_connections = vec![
+            ActiveConnectionInfo::Wired {
+                name: "Cable".to_string(),
+            },
+            ActiveConnectionInfo::WiFi {
+                name: "HomeNet".to_string(),
+                strength: 80,
+                frequency: 5180,
+            },
+        ];
+
+        assert_eq!(
+            data.active_wifi(),
+            Some(ActiveWifi {
+                name: "HomeNet",
+                strength: 80,
+                frequency: 5180,
+            })
+        );
+    }
+
+    #[test]
+    fn the_vpns_connected_are_the_saved_ones_with_an_active_connection() {
+        let path = |path: &str| OwnedObjectPath::try_from(path).unwrap();
+        let vpn = |name: &str, profile: &str| Vpn {
+            name: name.to_string(),
+            path: path(profile),
+        };
+        let mut data = data(Vec::new());
+        data.known_connections = vec![
+            KnownConnection::AccessPoint(home_net()),
+            KnownConnection::Vpn(vpn("Lab", "/settings/1")),
+            KnownConnection::Vpn(vpn("Work", "/settings/2")),
+            KnownConnection::Vpn(vpn("Work", "/settings/3")),
+        ];
+        data.active_connections = vec![ActiveConnectionInfo::Vpn {
+            name: "Work".to_string(),
+            object_path: path("/active/7"),
+            profile_path: path("/settings/2"),
+        }];
+
+        let names: Vec<_> = data.vpns().map(|vpn| vpn.name.as_str()).collect();
+        assert_eq!(names, ["Lab", "Work", "Work"]);
+        let connected: Vec<_> = data.connected_vpns().collect();
+        assert_eq!(connected, [&vpn("Work", "/settings/2")]);
     }
 
     #[test]
