@@ -552,17 +552,11 @@ impl App {
                 if let Some(updates) = self.updates.as_mut() {
                     match updates.update(msg) {
                         modules::updates::Action::None => Task::none(),
-                        modules::updates::Action::CheckForUpdates(task) => {
-                            task.map(Message::Updates)
-                        }
-                        modules::updates::Action::CloseMenu(id, task) => Task::batch(vec![
-                            task.map(Message::Updates),
-                            self.outputs.close_menu(
-                                id,
-                                Some(MenuType::Updates),
-                                self.general_config.enable_esc_key,
-                            ),
-                        ]),
+                        modules::updates::Action::CloseMenu(id) => self.outputs.close_menu(
+                            id,
+                            Some(MenuType::Updates),
+                            self.general_config.enable_esc_key,
+                        ),
                     }
                 } else {
                     Task::none()

@@ -5,6 +5,7 @@ app-name = ashell
 
 ## Модуль оновлень
 updates-up-to-date = Усе актуально ;)
+updates-check-failed = Не вдалося перевірити оновлення
 updates-available =
     { $count ->
         [one] { $count } оновлення доступне
