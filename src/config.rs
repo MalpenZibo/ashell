@@ -2,6 +2,7 @@ use crate::app::Message;
 use crate::services::upower::PeripheralDeviceKind;
 use crate::theme::Space;
 use ashell_i18n::{TemperatureUnit, UnitSystem, unit_system};
+use ashell_services::updates::Format as UpdatesFormat;
 use hex_color::HexColor;
 use iced::futures::StreamExt;
 use iced::{Color, Subscription, futures::SinkExt, stream::channel, theme::palette};
@@ -109,9 +110,6 @@ pub struct AnimationsConfig {
 
 impl Config {
     fn validate(&mut self) {
-        if let Some(ref mut updates) = self.updates {
-            updates.validate();
-        }
         self.appearance.bar.margin.validate("appearance.bar.margin");
         self.appearance
             .bar
@@ -133,18 +131,13 @@ pub struct UpdatesModuleConfig {
     pub update_cmd: String,
     #[serde(default = "UpdatesModuleConfig::default_interval")]
     pub interval: u64,
+    #[serde(default)]
+    pub format: UpdatesFormat,
 }
 
 impl UpdatesModuleConfig {
     const fn default_interval() -> u64 {
         3600
-    }
-
-    fn validate(&mut self) {
-        if self.interval == 0 {
-            warn!("UpdatesModuleConfig.interval is 0, setting to 1");
-            self.interval = 1;
-        }
     }
 }
 
@@ -2459,6 +2452,26 @@ mod tests {
                 .settings
                 .network_backend,
             NetworkBackend::Disabled
+        );
+    }
+
+    #[test]
+    fn updates_format_defaults_to_lines_and_parses_json() {
+        let updates = |extra: &str| {
+            parse(&format!(
+                "[updates]\ncheck_cmd = \"true\"\nupdate_cmd = \"true\"\n{extra}"
+            ))
+            .unwrap()
+            .updates
+            .unwrap()
+            .format
+        };
+
+        assert_eq!(updates(""), UpdatesFormat::Lines);
+        assert_eq!(updates("format = \"json\""), UpdatesFormat::Json);
+        assert!(
+            parse("[updates]\ncheck_cmd = \"true\"\nupdate_cmd = \"true\"\nformat = \"xml\"")
+                .is_err()
         );
     }
 

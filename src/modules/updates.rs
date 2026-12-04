@@ -8,75 +8,25 @@ use crate::{
     theme::use_theme,
 };
 use ashell_i18n::t;
+use ashell_services::updates::{
+    self as service, Status, Update, UpdatesCommand, UpdatesConfig, UpdatesData,
+};
 use iced::{
-    Alignment, Element, Length, Padding, Subscription, SurfaceId, Task,
+    Alignment, Element, Length, Padding, Subscription, SurfaceId,
     alignment::Horizontal,
+    futures::{SinkExt, StreamExt},
     stream::channel,
     widget::{Column, column, container, row, text},
 };
-use log::error;
-use serde::Deserialize;
-use std::{process::Stdio, time::Duration};
-use tokio::{process, time::sleep};
+use log::warn;
+use std::{pin::pin, time::Duration};
 
 const MAX_VERSION_CHARS: usize = 18;
 
-#[derive(Deserialize, Debug, Clone)]
-pub struct Update {
-    pub package: String,
-    pub from: String,
-    pub to: String,
-}
-
-async fn check_update_now(check_cmd: &str) -> Vec<Update> {
-    let check_update_cmd = process::Command::new("bash")
-        .arg("-c")
-        .arg(check_cmd)
-        .stdout(Stdio::piped())
-        .output()
-        .await;
-
-    match check_update_cmd {
-        Ok(check_update_cmd) => {
-            let cmd_output = String::from_utf8_lossy(&check_update_cmd.stdout);
-            let mut new_updates: Vec<Update> = Vec::new();
-            for update in cmd_output.split('\n') {
-                if update.is_empty() {
-                    continue;
-                }
-
-                let data = update.split(' ').collect::<Vec<&str>>();
-                if data.len() < 4 {
-                    continue;
-                }
-                new_updates.push(Update {
-                    package: data[0].to_string(),
-                    from: data[1].to_string(),
-                    to: data[3].to_string(),
-                });
-            }
-
-            new_updates
-        }
-        Err(e) => {
-            error!("Error: {e:?}");
-            vec![]
-        }
-    }
-}
-
-async fn update(update_cmd: &str) {
-    let _ = process::Command::new("bash")
-        .arg("-c")
-        .arg(update_cmd)
-        .output()
-        .await;
-}
-
 #[derive(Debug, Clone)]
 pub enum Message {
-    UpdatesCheckCompleted(Vec<Update>),
-    UpdateFinished,
+    Started(service::Updates),
+    Changed(UpdatesData),
     MenuOpened,
     ToggleUpdatesList,
     CheckNow,
@@ -86,22 +36,14 @@ pub enum Message {
 
 pub enum Action {
     None,
-    CheckForUpdates(Task<Message>),
-    CloseMenu(SurfaceId, Task<Message>),
-}
-
-#[derive(Debug, Default, Clone, Eq, PartialEq)]
-enum State {
-    #[default]
-    Checking,
-    Ready,
+    CloseMenu(SurfaceId),
 }
 
 #[derive(Debug, Clone)]
 pub struct Updates {
     config: UpdatesModuleConfig,
-    state: State,
-    updates: Vec<Update>,
+    handle: Option<service::Updates>,
+    data: UpdatesData,
     is_updates_list_open: bool,
 }
 
@@ -109,28 +51,29 @@ impl Updates {
     pub fn new(config: UpdatesModuleConfig) -> Self {
         Self {
             config,
-            state: State::default(),
-            updates: Vec::new(),
+            handle: None,
+            data: UpdatesData::default(),
             is_updates_list_open: false,
+        }
+    }
+
+    fn execute(&self, command: UpdatesCommand) {
+        if let Some(Err(err)) = self.handle.as_ref().map(|handle| handle.execute(command)) {
+            warn!("Updates command {command:?} failed: {err}");
         }
     }
 
     pub fn update(&mut self, message: Message) -> Action {
         match message {
-            Message::UpdatesCheckCompleted(updates) => {
-                self.updates = updates;
-                self.state = State::Ready;
+            Message::Started(handle) => {
+                self.handle = Some(handle);
 
                 Action::None
             }
-            Message::UpdateFinished => {
-                // Re-check updates to verify they were actually applied
-                let check_command = self.config.check_cmd.clone();
+            Message::Changed(data) => {
+                self.data = data;
 
-                Action::CheckForUpdates(Task::perform(
-                    async move { check_update_now(&check_command).await },
-                    Message::UpdatesCheckCompleted,
-                ))
+                Action::None
             }
             Message::MenuOpened => {
                 self.is_updates_list_open = false;
@@ -143,13 +86,9 @@ impl Updates {
                 Action::None
             }
             Message::CheckNow => {
-                self.state = State::Checking;
-                let check_command = self.config.check_cmd.clone();
+                self.execute(UpdatesCommand::Check);
 
-                Action::CheckForUpdates(Task::perform(
-                    async move { check_update_now(&check_command).await },
-                    Message::UpdatesCheckCompleted,
-                ))
+                Action::None
             }
             Message::ConfigReloaded(config) => {
                 self.config = config;
@@ -157,17 +96,9 @@ impl Updates {
                 Action::None
             }
             Message::Update(id) => {
-                let update_command = self.config.update_cmd.clone();
+                self.execute(UpdatesCommand::Update);
 
-                Action::CloseMenu(
-                    id,
-                    Task::perform(
-                        async move {
-                            update(&update_command).await; // Wait for real completion
-                        },
-                        move |_| Message::UpdateFinished,
-                    ),
-                )
+                Action::CloseMenu(id)
             }
         }
     }
@@ -184,12 +115,14 @@ impl Updates {
         // The spinner fills its box while a glyph leaves room around it, so
         // at this ratio it looks as large as the icon it stands in for.
         let spinner_size = size * spinner_ratio;
-        let is_checking = matches!(self.state, State::Checking);
+        let is_checking = self.data.status == Status::Checking;
         let icon_element: Element<'_, Message> = if is_checking {
             spinning_icon(spinner_size, animated)
         } else {
             container(
-                icon(if self.updates.is_empty() {
+                icon(if matches!(self.data.status, Status::Failed(_)) {
+                    StaticIcon::UpdatesCheckFailed
+                } else if self.data.updates.is_empty() {
                     StaticIcon::NoUpdatesAvailable
                 } else {
                     StaticIcon::UpdatesAvailable
@@ -203,8 +136,8 @@ impl Updates {
             .align_y(Alignment::Center)
             .spacing(spacing);
 
-        if !self.updates.is_empty() {
-            content = content.push(text(self.updates.len()).size(size));
+        if !self.data.updates.is_empty() {
+            content = content.push(text(self.data.updates.len()).size(size));
         }
 
         content.into()
@@ -213,11 +146,18 @@ impl Updates {
     pub fn menu_view<'a>(&'a self, id: SurfaceId) -> Element<'a, Message> {
         let (space, font_size) = use_theme(|theme| (theme.space, theme.font_size));
         column!(
-            if self.updates.is_empty() {
+            if let Status::Failed(error) = &self.data.status {
+                container(
+                    column!(text(t!("updates-check-failed")))
+                        .push(error.as_ref().map(|error| text(error).size(font_size.xs))),
+                )
+                .padding(space.xs)
+                .into()
+            } else if self.data.updates.is_empty() {
                 Element::from(container(text(t!("updates-up-to-date"))).padding(space.xs))
             } else {
                 let mut elements = column!(
-                    styled_button(t!("updates-available", count = self.updates.len()))
+                    styled_button(t!("updates-available", count = self.data.updates.len()))
                         .icon(
                             if self.is_updates_list_open {
                                 StaticIcon::MenuClosed
@@ -236,29 +176,18 @@ impl Updates {
                         container(
                             scrollable(
                                 Column::with_children(
-                                    self.updates
+                                    self.data
+                                        .updates
                                         .iter()
                                         .map(|update| {
                                             column!(
                                                 text(update.package.clone())
                                                     .size(font_size.xs)
                                                     .width(Length::Fill),
-                                                text(format!(
-                                                    "{} -> {}",
-                                                    update
-                                                        .from
-                                                        .chars()
-                                                        .take(MAX_VERSION_CHARS)
-                                                        .collect::<String>(),
-                                                    update
-                                                        .to
-                                                        .chars()
-                                                        .take(MAX_VERSION_CHARS)
-                                                        .collect::<String>(),
-                                                ))
-                                                .width(Length::Fill)
-                                                .align_x(Horizontal::Right)
-                                                .size(font_size.xs)
+                                                text(versions(update))
+                                                    .width(Length::Fill)
+                                                    .align_x(Horizontal::Right)
+                                                    .size(font_size.xs)
                                             )
                                             .into()
                                         })
@@ -286,7 +215,7 @@ impl Updates {
         let space = use_theme(|theme| theme.space);
         let mut buttons = column!().spacing(space.xs);
 
-        if !self.updates.is_empty() {
+        if !self.data.updates.is_empty() {
             buttons = buttons.push(
                 styled_button(t!("updates-button-update"))
                     .on_press(Message::Update(id))
@@ -306,21 +235,38 @@ impl Updates {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let check_cmd = self.config.check_cmd.clone();
-        let interval_secs = self.config.interval.max(60);
+        let config = UpdatesConfig {
+            check_cmd: self.config.check_cmd.clone(),
+            update_cmd: self.config.update_cmd.clone(),
+            interval: Duration::from_secs(self.config.interval),
+            format: self.config.format,
+        };
 
-        Subscription::run_with((check_cmd, interval_secs), |data| {
-            let (check_cmd, interval_secs) = data.clone();
-            let interval = Duration::from_secs(interval_secs);
+        Subscription::run_with(config, |config| {
+            let config = config.clone();
+
             channel(10, async move |mut output| {
-                loop {
-                    let updates = check_update_now(&check_cmd).await;
+                let handle = service::Updates::start(config);
+                let _ = output.send(Message::Started(handle.clone())).await;
 
-                    let _ = output.try_send(Message::UpdatesCheckCompleted(updates));
-
-                    sleep(interval).await;
+                let mut updates = pin!(handle.updates());
+                while let Some(data) = updates.next().await {
+                    let _ = output.send(Message::Changed(data)).await;
                 }
             })
         })
+    }
+}
+
+fn versions(update: &Update) -> String {
+    let short = |version: &Option<String>| {
+        version
+            .as_deref()
+            .map(|version| version.chars().take(MAX_VERSION_CHARS).collect::<String>())
+    };
+
+    match (short(&update.from), short(&update.to)) {
+        (Some(from), Some(to)) => format!("{from} -> {to}"),
+        (from, to) => from.or(to).unwrap_or_default(),
     }
 }
