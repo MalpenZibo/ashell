@@ -46,6 +46,8 @@ mod snapshot;
     feature = "weather"
 ))]
 pub mod stream;
+#[cfg(feature = "system_info")]
+pub mod system_info;
 #[cfg(feature = "throttle")]
 pub mod throttle;
 #[cfg(any(feature = "brightness", feature = "keyboard_locks", feature = "rfkill"))]

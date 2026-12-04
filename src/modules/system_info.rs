@@ -4,463 +4,105 @@ use crate::{
     components::{scrollable, sub_menu_wrapper},
     config::{
         CpuFormat, DiskFormat, MemoryFormat, ModuleName, SystemInfoIndicator,
-        SystemInfoModuleConfig, TemperatureSensor, TemperatureSensorType,
+        SystemInfoModuleConfig,
     },
     theme::{lerp_color, use_theme},
     utils,
 };
 use ashell_i18n::t;
+use ashell_services::system_info::{
+    Cpu, SystemInfo as SystemInfoService, SystemInfoData, SystemInfoOptions, Usage,
+};
 use iced::{
     Alignment, Element, Length, Subscription, Theme,
-    futures::channel::mpsc,
+    futures::{SinkExt, Stream, StreamExt},
+    stream::channel,
     widget::{Column, Row, container, row, text},
 };
 use iced_anim::{AnimationBuilder, transition::Easing};
-use itertools::Itertools;
-use log::{info, warn};
-use std::{
-    net::IpAddr,
-    thread,
-    time::{Duration, Instant},
-};
-use sysinfo::{Components, Disks, Networks, System};
+use std::{pin::pin, time::Duration};
 
-#[derive(Debug, Clone)]
-pub struct NetworkData {
-    ip: IpAddr,
-    download_speed: u32,
-    upload_speed: u32,
-    last_check: Instant,
-}
-
-#[derive(Debug, Clone)]
-pub struct MemoryUsage {
-    percentage: u32,
-    amount: f32,
-    fraction: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct CpuUsage {
-    percentage: u32,
-    frequency: f32,
-}
-
-#[derive(Debug, Clone)]
-pub struct Temperature {
-    celsius: Option<i32>,
-}
-
-#[derive(Debug, Clone)]
-pub struct DiskView {
-    percentage: u32,
-    fraction: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct SystemInfoData {
-    cpu_usage: CpuUsage,
-    memory_usage: MemoryUsage,
-    memory_swap_usage: MemoryUsage,
-    temperature: Temperature,
-    network: Option<NetworkData>,
-}
-
-fn find_first_sensor_label(labels: &[&str], components: &Components) -> Option<String> {
-    labels
-        .iter()
-        .find(|&&label| components.iter().any(|c| c.label() == label))
-        .map(|&label| label.to_string())
-}
-
-enum SensorMatch<'a> {
-    Exact(&'a [&'a str]),
-    StartsWith(&'a [&'a str]),
-    Contains(&'a [&'a str]),
-}
-
-fn find_sensor(components: &Components, matches: &[SensorMatch]) -> Option<String> {
-    for m in matches {
-        let result = match m {
-            SensorMatch::Exact(labels) => find_first_sensor_label(labels, components),
-            SensorMatch::StartsWith(prefixes) => {
-                let mut result = None;
-                for &prefix in *prefixes {
-                    if let Some(c) = components.iter().find(|c| c.label().starts_with(prefix)) {
-                        result = Some(c.label().to_string());
-                        break;
-                    }
-                }
-                result
-            }
-            SensorMatch::Contains(substrs) => {
-                let mut result = None;
-                for &substr in *substrs {
-                    if let Some(c) = components
-                        .iter()
-                        .find(|c| c.label().to_lowercase().contains(substr))
-                    {
-                        result = Some(c.label().to_string());
-                        break;
-                    }
-                }
-                result
-            }
-        };
-        if result.is_some() {
-            return result;
-        }
+fn options(config: &SystemInfoModuleConfig) -> SystemInfoOptions {
+    SystemInfoOptions {
+        interval: Duration::from_secs(config.interval),
+        sensor: config.temperature.sensor.clone(),
+        mounts: config.disk.mounts.clone(),
     }
-    None
 }
 
-static CPU_MATCHES: [SensorMatch<'static>; 3] = [
-    SensorMatch::Exact(&[
-        "coretemp Package id 0",
-        "coretemp Core 0",
-        "coretemp Physical id 0",
-        "k10temp Tdie",
-        "k10temp Tctl",
-    ]),
-    SensorMatch::StartsWith(&["k10temp", "applesmc"]),
-    // Qualcomm (Snapdragon) and other ARM SoCs expose per-core sensors named
-    // `cpu_<cluster>_<core>_<n>_thermal` (and `cpu_thermal` on some boards).
-    SensorMatch::StartsWith(&["cpu_"]),
-];
+fn sample(options: &SystemInfoOptions) -> impl Stream<Item = Message> + use<> {
+    let service = SystemInfoService::new(options.clone());
 
-static GPU_MATCHES: [SensorMatch<'static>; 4] = [
-    SensorMatch::StartsWith(&["xe"]),
-    SensorMatch::Exact(&["amdgpu edge", "nouveau temp1"]),
-    SensorMatch::Contains(&["nvidia"]),
-    // Qualcomm (Snapdragon) Adreno GPUs expose `gpu_<n>_<m>_thermal` plus a
-    // `gpuss_<n>_thermal` subsystem sensor.
-    SensorMatch::StartsWith(&["gpu_", "gpuss"]),
-];
-
-static ACPI_MATCHES: [SensorMatch<'static>; 1] =
-    [SensorMatch::Exact(&["acpitz temp1", "acpitz temp0"])];
-
-static NVME_MATCHES: [SensorMatch<'static>; 1] = [SensorMatch::StartsWith(&["nvme"])];
-
-fn get_temperature_sensor_label(
-    sensor: &TemperatureSensor,
-    components: &Components,
-) -> Option<String> {
-    let sensor_type = match sensor {
-        TemperatureSensor::Label(label) => {
-            if components.iter().any(|c| c.label() == label) {
-                info!("Using manually configured temperature sensor: {label}");
-                return Some(label.clone());
-            }
-            warn!(
-                "Configured temperature sensor '{label}' not found, falling back to Cpu auto-detection"
-            );
-            &TemperatureSensorType::Cpu
-        }
-        TemperatureSensor::Type(sensor_type) => sensor_type,
-    };
-
-    let matches: &[SensorMatch] = match sensor_type {
-        TemperatureSensorType::Cpu => &CPU_MATCHES,
-        TemperatureSensorType::Gpu => &GPU_MATCHES,
-        TemperatureSensorType::Acpi => &ACPI_MATCHES,
-        TemperatureSensorType::Nvme => &NVME_MATCHES,
-    };
-
-    let sensor_label = find_sensor(components, matches);
-
-    if let Some(ref label) = sensor_label {
-        info!("Auto-detected temperature sensor for {sensor_type:?}: {label}");
-    } else {
-        warn!("No temperature sensor found for {sensor_type:?} type");
-    }
-
-    sensor_label
-}
-
-/// Returns a sort priority for Linux network interface names we want to surface
-/// in the system info panel, or `None` for interfaces we should ignore.
-fn interface_priority(name: &str) -> Option<usize> {
-    const PREFIXES: &[&str] = &["en", "eth", "wl", "br", "bond"];
-    PREFIXES.iter().position(|p| name.starts_with(p))
-}
-
-fn get_system_info(
-    system: &mut System,
-    components: &mut Components,
-    (networks, last_check): (&mut Networks, Option<Instant>),
-    sensor: &TemperatureSensor,
-    (cached_sensor_label, last_reading): (&mut Option<String>, &mut Option<i32>),
-) -> SystemInfoData {
-    system.refresh_memory();
-    system.refresh_cpu_all();
-
-    // Only the sensor in use: reading every hwmon sensor takes tens of ms.
-    match cached_sensor_label.as_deref() {
-        Some(label) => components
-            .iter_mut()
-            .filter(|c| c.label() == label)
-            .for_each(|c| c.refresh()),
-        None => components.refresh(true),
-    }
-    networks.refresh(true);
-
-    let cpus = system.cpus();
-    let avg_freq = cpus.iter().map(|cpu| cpu.frequency() as f32).sum::<f32>() / cpus.len() as f32;
-
-    let cpu_usage = CpuUsage {
-        percentage: system.global_cpu_usage() as u32,
-        frequency: utils::floor_dp(avg_freq / 1000.0, 2),
-    };
-
-    let total_mem = system.total_memory();
-    let used_mem = total_mem - system.available_memory();
-
-    let memory_usage = MemoryUsage {
-        percentage: if total_mem > 0 {
-            (used_mem as f32 / total_mem as f32 * 100.) as u32
-        } else {
-            0
-        },
-        amount: utils::bytes_to_gib(used_mem),
-        fraction: format!(
-            "{:.2}/{:.2}",
-            utils::bytes_to_gib(used_mem),
-            utils::bytes_to_gib(total_mem)
-        ),
-    };
-
-    let total_swap = system.total_swap();
-    let used_swap = total_swap - system.free_swap();
-
-    let memory_swap_usage = MemoryUsage {
-        percentage: if total_swap > 0 {
-            (used_swap as f32 / total_swap as f32 * 100.) as u32
-        } else {
-            0
-        },
-        amount: utils::bytes_to_gib(used_swap),
-        fraction: format!(
-            "{:.2}/{:.2}",
-            utils::bytes_to_gib(used_swap),
-            utils::bytes_to_gib(total_swap)
-        ),
-    };
-
-    let temperature_cel = {
-        if cached_sensor_label.is_none() {
-            *cached_sensor_label = get_temperature_sensor_label(sensor, components);
-        }
-
-        let read = |components: &Components, label: &str| {
-            components
-                .iter()
-                .find(|c| c.label() == label)
-                .and_then(|c| c.temperature().map(|t| t.round() as i32))
-        };
-        let mut reading = cached_sensor_label
-            .as_deref()
-            .and_then(|label| read(components, label));
-
-        if reading.is_none()
-            && let Some(label) = cached_sensor_label.clone()
-        {
-            // A sensor that refuses a read (amdgpu while the dGPU is suspended)
-            // is still listed after a full refresh: it keeps its last value.
-            components.refresh(true);
-            if components.iter().any(|c| c.label() == label) {
-                reading = read(components, &label).or(*last_reading);
-            } else {
-                warn!("Cached sensor '{}' invalid; re-detecting", label);
-                *cached_sensor_label = get_temperature_sensor_label(sensor, components);
-                reading = cached_sensor_label
-                    .as_deref()
-                    .and_then(|label| read(components, label));
+    channel(1, async move |mut output| {
+        let mut updates = pin!(service.updates());
+        while let Some(data) = updates.next().await {
+            if output.send(Message::Update(Box::new(data))).await.is_err() {
+                return;
             }
         }
-
-        *last_reading = reading;
-        reading
-    };
-
-    let temperature = Temperature {
-        celsius: temperature_cel,
-    };
-
-    let elapsed = last_check.map(|v| v.elapsed().as_secs());
-
-    let network = networks
-        .iter()
-        .filter_map(|(name, data)| interface_priority(name).map(|p| (p, data)))
-        .sorted_by_key(|(p, _)| *p)
-        .fold(
-            (None, 0, 0),
-            |(first_ip, total_received, total_transmitted), (_, data)| {
-                let ip = first_ip.or_else(|| {
-                    data.ip_networks()
-                        .iter()
-                        .sorted_by(|a, b| a.addr.cmp(&b.addr))
-                        .next()
-                        .map(|ip| ip.addr)
-                });
-
-                let received = data.received();
-                let transmitted = data.transmitted();
-
-                (
-                    first_ip.or(ip),
-                    total_received + received,
-                    total_transmitted + transmitted,
-                )
-            },
-        );
-
-    let network_speed = |value: u64| {
-        match elapsed {
-            None | Some(0) => 0, // avoid division by zero
-            Some(elapsed) => (value / 1000) as u32 / elapsed as u32,
-        }
-    };
-
-    SystemInfoData {
-        cpu_usage,
-        memory_usage,
-        memory_swap_usage,
-        temperature,
-        network: network.0.map(|ip| NetworkData {
-            ip,
-            download_speed: network_speed(network.1),
-            upload_speed: network_speed(network.2),
-            last_check: Instant::now(),
-        }),
-    }
-}
-
-fn get_disks(disks: &mut Disks, mounts: Option<&[String]>) -> Vec<(String, DiskView)> {
-    disks.refresh(true);
-
-    disks
-        .iter()
-        .filter(|d| !d.is_removable() && d.total_space() != 0)
-        .filter(|d| {
-            if let Some(mounts) = mounts {
-                let mount_str = d.mount_point().display().to_string();
-                mounts.contains(&mount_str)
-            } else {
-                true
-            }
-        })
-        .map(|d| {
-            let total_space = d.total_space();
-            let avail_space = d.available_space();
-
-            let space_per = (total_space - avail_space) as f32 / total_space as f32 * 100.;
-
-            (
-                d.mount_point().display().to_string(),
-                DiskView {
-                    percentage: space_per as u32,
-                    fraction: format!(
-                        "{:.2}/{:.2}",
-                        utils::bytes_to_gb(total_space - avail_space),
-                        utils::bytes_to_gb(total_space)
-                    ),
-                },
-            )
-        })
-        .sorted_by(|a, b| {
-            if let Some(mounts_list) = mounts {
-                let pos_a = mounts_list
-                    .iter()
-                    .position(|m| m == &a.0)
-                    .unwrap_or(usize::MAX);
-                let pos_b = mounts_list
-                    .iter()
-                    .position(|m| m == &b.0)
-                    .unwrap_or(usize::MAX);
-                pos_a.cmp(&pos_b)
-            } else {
-                a.0.cmp(&b.0)
-            }
-        })
-        .collect()
-}
-
-/// sysinfo can block on a hung network mount, so it never runs on the UI thread.
-fn spawn_sampler(
-    name: &str,
-    body: impl FnOnce(mpsc::Sender<Message>) + Send + 'static,
-) -> mpsc::Receiver<Message> {
-    let (tx, rx) = mpsc::channel(1);
-    if let Err(e) = thread::Builder::new()
-        .name(name.to_string())
-        .spawn(move || body(tx))
-    {
-        warn!("Failed to spawn {name} thread: {e}");
-    }
-    rx
-}
-
-fn run_every(
-    interval: Duration,
-    mut tx: mpsc::Sender<Message>,
-    mut sample: impl FnMut() -> Message,
-) {
-    while !tx.is_closed() {
-        let _ = tx.try_send(sample());
-        thread::sleep(interval);
-    }
-}
-
-fn stats_sampler((interval, sensor): &(u64, TemperatureSensor)) -> mpsc::Receiver<Message> {
-    let interval = Duration::from_secs(*interval);
-    let sensor = sensor.clone();
-    spawn_sampler("ashell:sysinfo", move |tx| {
-        let mut system = System::new();
-        let mut components = Components::new_with_refreshed_list();
-        let mut networks = Networks::new_with_refreshed_list();
-        let mut cached_sensor_label = None;
-        let mut last_reading = None;
-        let mut last_check = None;
-        let mut logged_sensor = false;
-
-        run_every(interval, tx, move || {
-            let data = get_system_info(
-                &mut system,
-                &mut components,
-                (&mut networks, last_check),
-                &sensor,
-                (&mut cached_sensor_label, &mut last_reading),
-            );
-            last_check = data.network.as_ref().map(|n| n.last_check);
-
-            if !logged_sensor && let Some(label) = cached_sensor_label.as_ref() {
-                info!("Using temperature sensor: {label}");
-                logged_sensor = true;
-            }
-
-            Message::Update(Box::new(data))
-        });
-    })
-}
-
-fn disks_sampler((interval, mounts): &(u64, Option<Vec<String>>)) -> mpsc::Receiver<Message> {
-    let interval = Duration::from_secs(*interval);
-    let mounts = mounts.clone();
-    spawn_sampler("ashell:disks", move |tx| {
-        let mut disks = Disks::new_with_refreshed_list();
-
-        run_every(interval, tx, move || {
-            Message::DisksUpdate(get_disks(&mut disks, mounts.as_deref()))
-        });
     })
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
     Update(Box<SystemInfoData>),
-    DisksUpdate(Vec<(String, DiskView)>),
     ConfigReloaded(SystemInfoModuleConfig),
+}
+
+fn percent(usage: Usage) -> u32 {
+    usage.percent() as u32
+}
+
+fn cpu_figure(format: &CpuFormat, cpu: &Cpu) -> (String, &'static str) {
+    match format {
+        CpuFormat::Percentage => ((cpu.usage as u32).to_string(), "%"),
+        CpuFormat::Frequency => (
+            utils::floor_dp(cpu.frequency / 1000.0, 2).to_string(),
+            " GHz",
+        ),
+    }
+}
+
+fn memory_figure(format: &MemoryFormat, usage: Usage) -> (String, &'static str) {
+    match format {
+        MemoryFormat::Percentage => (percent(usage).to_string(), "%"),
+        MemoryFormat::Fraction => (
+            format!(
+                "{:.2}/{:.2}",
+                utils::bytes_to_gib(usage.used),
+                utils::bytes_to_gib(usage.total)
+            ),
+            " GiB",
+        ),
+        MemoryFormat::Amount => (format!("{:.1}", utils::bytes_to_gib(usage.used)), " GiB"),
+    }
+}
+
+fn disk_figure(format: &DiskFormat, usage: Usage) -> (String, &'static str) {
+    match format {
+        DiskFormat::Percentage => (percent(usage).to_string(), "%"),
+        DiskFormat::Fraction => (
+            format!(
+                "{:.2}/{:.2}",
+                utils::bytes_to_gb(usage.used),
+                utils::bytes_to_gb(usage.total)
+            ),
+            " GB",
+        ),
+    }
+}
+
+fn celsius(data: &SystemInfoData) -> Option<i32> {
+    data.temperature.as_ref().map(|t| t.celsius.round() as i32)
+}
+
+fn speed(bytes: u64) -> (u64, &'static str) {
+    let kilobytes = bytes / 1000;
+    if kilobytes > 1000 {
+        (kilobytes / 1000, "MB/s")
+    } else {
+        (kilobytes, "KB/s")
+    }
 }
 
 /// Lerps between normal → warning → danger text colors. Input: 0.0 = normal,
@@ -479,22 +121,21 @@ fn severity_color(theme: &Theme, t: f32) -> iced::Color {
 pub struct SystemInfo {
     config: SystemInfoModuleConfig,
     data: Option<SystemInfoData>,
-    disks: Vec<(String, DiskView)>,
 }
 
 impl SystemInfo {
     pub fn new(config: SystemInfoModuleConfig) -> Self {
-        Self {
-            config,
-            data: None,
-            disks: Vec::new(),
-        }
+        Self { config, data: None }
     }
 
     pub fn update(&mut self, message: Message) {
         match message {
-            Message::Update(data) => self.data = Some(*data),
-            Message::DisksUpdate(disks) => self.disks = disks,
+            Message::Update(mut data) => {
+                if data.disks.is_none() {
+                    data.disks = self.data.take().and_then(|old| old.disks);
+                }
+                self.data = Some(*data);
+            }
             Message::ConfigReloaded(config) => self.config = config,
         }
     }
@@ -581,36 +222,26 @@ impl SystemInfo {
         let rows =
             |rows: Vec<Element<'static, Message>>| Column::with_children(rows).spacing(space.sm);
         let card = |content: Option<Element<'static, Message>>| content.map(sub_menu_wrapper);
+        let figure = |(value, unit): (String, &str)| format!("{value}{unit}");
 
         let mut resources = Vec::with_capacity(4);
         if let Some(data) = data {
             resources.push(Self::info_element(
                 StaticIcon::Cpu,
                 t!("system-info-cpu-usage"),
-                match self.config.cpu.format {
-                    CpuFormat::Percentage => format!("{}%", data.cpu_usage.percentage),
-                    CpuFormat::Frequency => format!("{} GHz", data.cpu_usage.frequency),
-                },
+                figure(cpu_figure(&self.config.cpu.format, &data.cpu)),
             ));
             resources.push(Self::info_element(
                 StaticIcon::Mem,
                 t!("system-info-memory-usage"),
-                match self.config.memory.format {
-                    MemoryFormat::Percentage => format!("{}%", data.memory_usage.percentage),
-                    MemoryFormat::Fraction => format!("{} GiB", data.memory_usage.fraction),
-                    MemoryFormat::Amount => format!("{:.1} GiB", data.memory_usage.amount),
-                },
+                figure(memory_figure(&self.config.memory.format, data.memory)),
             ));
             resources.push(Self::info_element(
                 StaticIcon::Mem,
                 t!("system-info-swap-memory-usage"),
-                match self.config.memory.format {
-                    MemoryFormat::Percentage => format!("{}%", data.memory_swap_usage.percentage),
-                    MemoryFormat::Fraction => format!("{} GiB", data.memory_swap_usage.fraction),
-                    MemoryFormat::Amount => format!("{:.1} GiB", data.memory_swap_usage.amount),
-                },
+                figure(memory_figure(&self.config.memory.format, data.swap)),
             ));
-            if let Some(cel) = data.temperature.celsius {
+            if let Some(cel) = celsius(data) {
                 let units = self.config.temperature.resolved_units();
                 resources.push(Self::info_element(
                     StaticIcon::Temp,
@@ -620,17 +251,15 @@ impl SystemInfo {
             }
         }
 
-        let disks = self
-            .disks
+        let disks = data
+            .and_then(|data| data.disks.as_deref())
+            .unwrap_or_default()
             .iter()
-            .map(|(mount_point, usage)| {
+            .map(|disk| {
                 Self::info_element(
                     StaticIcon::Drive,
-                    t!("system-info-disk-usage", mount = mount_point.as_str()),
-                    match self.config.disk.format {
-                        DiskFormat::Percentage => format!("{}%", usage.percentage),
-                        DiskFormat::Fraction => format!("{} GB", usage.fraction),
-                    },
+                    t!("system-info-disk-usage", mount = disk.mount.as_str()),
+                    figure(disk_figure(&self.config.disk.format, disk.usage)),
                 )
             })
             .collect::<Vec<_>>();
@@ -641,12 +270,9 @@ impl SystemInfo {
                 .into()
         });
 
-        let speed = |speed: u32| {
-            if speed > 1000 {
-                format!("{} MB/s", speed / 1000)
-            } else {
-                format!("{speed} KB/s")
-            }
+        let speed = |bytes: u64| {
+            let (value, unit) = speed(bytes);
+            format!("{value} {unit}")
         };
         let network = data
             .and_then(|data| data.network.as_ref())
@@ -660,12 +286,12 @@ impl SystemInfo {
                     Self::info_element(
                         StaticIcon::DownloadSpeed,
                         t!("system-info-download-speed"),
-                        speed(network.download_speed),
+                        speed(network.down),
                     ),
                     Self::info_element(
                         StaticIcon::UploadSpeed,
                         t!("system-info-upload-speed"),
-                        speed(network.upload_speed),
+                        speed(network.up),
                     ),
                 ]
             })
@@ -690,12 +316,9 @@ impl SystemInfo {
             SystemInfoIndicator::Cpu => data.map(|data| {
                 Self::indicator_info_element(
                     StaticIcon::Cpu,
-                    match self.config.cpu.format {
-                        CpuFormat::Percentage => (data.cpu_usage.percentage.to_string(), "%"),
-                        CpuFormat::Frequency => (data.cpu_usage.frequency.to_string(), " GHz"),
-                    },
+                    cpu_figure(&self.config.cpu.format, &data.cpu),
                     Some((
-                        data.cpu_usage.percentage,
+                        data.cpu.usage as u32,
                         self.config.cpu.warn_threshold,
                         self.config.cpu.alert_threshold,
                     )),
@@ -706,15 +329,9 @@ impl SystemInfo {
             SystemInfoIndicator::Memory => data.map(|data| {
                 Self::indicator_info_element(
                     StaticIcon::Mem,
-                    match self.config.memory.format {
-                        MemoryFormat::Percentage => (data.memory_usage.percentage.to_string(), "%"),
-                        MemoryFormat::Fraction => (data.memory_usage.fraction.clone(), " GiB"),
-                        MemoryFormat::Amount => {
-                            (format!("{:.1}", data.memory_usage.amount), " GiB")
-                        }
-                    },
+                    memory_figure(&self.config.memory.format, data.memory),
                     Some((
-                        data.memory_usage.percentage,
+                        percent(data.memory),
                         self.config.memory.warn_threshold,
                         self.config.memory.alert_threshold,
                     )),
@@ -725,17 +342,9 @@ impl SystemInfo {
             SystemInfoIndicator::MemorySwap => data.map(|data| {
                 Self::indicator_info_element(
                     StaticIcon::Mem,
-                    match self.config.memory.format {
-                        MemoryFormat::Percentage => {
-                            (data.memory_swap_usage.percentage.to_string(), "%")
-                        }
-                        MemoryFormat::Fraction => (data.memory_swap_usage.fraction.clone(), " GiB"),
-                        MemoryFormat::Amount => {
-                            (format!("{:.1}", data.memory_swap_usage.amount), " GiB")
-                        }
-                    },
+                    memory_figure(&self.config.memory.format, data.swap),
                     Some((
-                        data.memory_swap_usage.percentage,
+                        percent(data.swap),
                         self.config.memory.warn_threshold,
                         self.config.memory.alert_threshold,
                     )),
@@ -743,43 +352,35 @@ impl SystemInfo {
                 )
             }),
 
-            SystemInfoIndicator::Temperature => {
-                data.and_then(|data| data.temperature.celsius).map(|cel| {
-                    let units = self.config.temperature.resolved_units();
-                    let value = units.convert_celsius(cel);
+            SystemInfoIndicator::Temperature => data.and_then(celsius).map(|cel| {
+                let units = self.config.temperature.resolved_units();
+                let value = units.convert_celsius(cel);
+                Self::indicator_info_element(
+                    StaticIcon::Temp,
+                    (value, units.symbol()),
+                    Some((
+                        value,
+                        self.config.temperature.warn_threshold(),
+                        self.config.temperature.alert_threshold(),
+                    )),
+                    None,
+                )
+            }),
+            SystemInfoIndicator::Disk(config) => data
+                .and_then(|data| data.disks.as_ref())
+                .and_then(|disks| disks.iter().find(|disk| disk.mount == config.path))
+                .map(|disk| {
                     Self::indicator_info_element(
-                        StaticIcon::Temp,
-                        (value, units.symbol()),
+                        StaticIcon::Drive,
+                        disk_figure(&self.config.disk.format, disk.usage),
                         Some((
-                            value,
-                            self.config.temperature.warn_threshold(),
-                            self.config.temperature.alert_threshold(),
+                            percent(disk.usage),
+                            self.config.disk.warn_threshold,
+                            self.config.disk.alert_threshold,
                         )),
-                        None,
+                        Some(config.name.as_deref().unwrap_or(&disk.mount).to_string()),
                     )
-                })
-            }
-            SystemInfoIndicator::Disk(config) => {
-                self.disks.iter().find_map(|(disk_mount, disk)| {
-                    if disk_mount == &config.path {
-                        Some(Self::indicator_info_element(
-                            StaticIcon::Drive,
-                            match self.config.disk.format {
-                                DiskFormat::Percentage => (disk.percentage.to_string(), "%"),
-                                DiskFormat::Fraction => (disk.fraction.clone(), " GB"),
-                            },
-                            Some((
-                                disk.percentage,
-                                self.config.disk.warn_threshold,
-                                self.config.disk.alert_threshold,
-                            )),
-                            Some(config.name.as_deref().unwrap_or(disk_mount).to_string()),
-                        ))
-                    } else {
-                        None
-                    }
-                })
-            }
+                }),
             SystemInfoIndicator::IpAddress => {
                 data.and_then(|data| data.network.as_ref()).map(|network| {
                     Self::indicator_info_element(
@@ -794,18 +395,7 @@ impl SystemInfo {
                 data.and_then(|data| data.network.as_ref()).map(|network| {
                     Self::indicator_info_element(
                         StaticIcon::DownloadSpeed,
-                        (
-                            if network.download_speed > 1000 {
-                                network.download_speed / 1000
-                            } else {
-                                network.download_speed
-                            },
-                            if network.download_speed > 1000 {
-                                "MB/s"
-                            } else {
-                                "KB/s"
-                            },
-                        ),
+                        speed(network.down),
                         None::<(u32, u32, u32)>,
                         None,
                     )
@@ -815,18 +405,7 @@ impl SystemInfo {
                 data.and_then(|data| data.network.as_ref()).map(|network| {
                     Self::indicator_info_element(
                         StaticIcon::UploadSpeed,
-                        (
-                            if network.upload_speed > 1000 {
-                                network.upload_speed / 1000
-                            } else {
-                                network.upload_speed
-                            },
-                            if network.upload_speed > 1000 {
-                                "MB/s"
-                            } else {
-                                "KB/s"
-                            },
-                        ),
+                        speed(network.up),
                         None::<(u32, u32, u32)>,
                         None,
                     )
@@ -841,15 +420,6 @@ impl SystemInfo {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        Subscription::batch([
-            Subscription::run_with(
-                (self.config.interval, self.config.temperature.sensor.clone()),
-                stats_sampler,
-            ),
-            Subscription::run_with(
-                (self.config.interval, self.config.disk.mounts.clone()),
-                disks_sampler,
-            ),
-        ])
+        Subscription::run_with(options(&self.config), sample)
     }
 }
