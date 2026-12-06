@@ -74,4 +74,4 @@ The glue keeps what is only UI: the `Remote<u32>` sliders that show the requeste
 
 Most modern Linux distributions use PipeWire, which provides a PulseAudio-compatible API. ashell's audio service works transparently with both PulseAudio and PipeWire.
 
-The privacy service (`crates/ashell-services/src/privacy.rs`) separately watches the PipeWire registry (and every `/dev/video*` node) for detecting active microphone/camera/screenshare sessions.
+The privacy service (`crates/ashell-services/src/privacy.rs`) separately watches the PipeWire registry for detecting active microphone/camera/screenshare sessions; the camera indicator reflects capturing a classified camera device, not opening any `/dev/video*` node, so session-manager enumeration of ISP/codec nodes does not trip it.
