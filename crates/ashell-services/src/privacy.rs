@@ -35,6 +35,7 @@ const V4L2_CAP_META_CAPTURE: u32 = 0x0080_0000;
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Media {
     Video,
+    Camera,
     Audio,
 }
 
@@ -75,6 +76,7 @@ impl PrivacyData {
 
     pub fn webcam_access(&self) -> bool {
         self.webcam_access + self.webcam_hidden > 0
+            || self.nodes.iter().any(|n| n.media == Media::Camera)
     }
 
     pub fn screenshare_access(&self) -> bool {
@@ -203,6 +205,20 @@ fn camera_path(
         return None;
     }
     Some(path)
+}
+
+/// Video consumer is a camera: role says so or target is a camera source.
+fn video_consumer_is_camera(
+    role: Option<&str>,
+    target_object: Option<&str>,
+    camera_ids: &HashSet<u32>,
+) -> bool {
+    if role == Some("Camera") {
+        return true;
+    }
+    target_object
+        .and_then(|s| s.parse::<u32>().ok())
+        .is_some_and(|id| camera_ids.contains(&id))
 }
 
 /// Batched webcam events with the /proc count once they were over.
@@ -472,13 +488,26 @@ async fn create_pipewire_listener() -> anyhow::Result<UnboundedReceiver<PrivacyE
                         {
                             debug!("New global: {global:?}");
                             tracked_ids.borrow_mut().insert(global.id);
+                            let target_object = props
+                                .get("target.object")
+                                .or_else(|| props.get("node.target"));
+                            let media = if media == "Stream/Input/Video" {
+                                let is_camera = video_consumer_is_camera(
+                                    props.get("media.role"),
+                                    target_object,
+                                    &camera_ids.borrow(),
+                                );
+                                if is_camera {
+                                    Media::Camera
+                                } else {
+                                    Media::Video
+                                }
+                            } else {
+                                Media::Audio
+                            };
                             let _ = tx.send(PrivacyEvent::AddNode(ApplicationNode {
                                 id: global.id,
-                                media: if media == "Stream/Input/Video" {
-                                    Media::Video
-                                } else {
-                                    Media::Audio
-                                },
+                                media,
                             }));
                         }
                     }
@@ -943,5 +972,55 @@ mod tests {
         let set: HashSet<PathBuf> = [PathBuf::from("/dev/video50")].into_iter().collect();
         assert!(!should_count_fd(Path::new("/dev/video0"), Some(&set)));
         assert!(should_count_fd(Path::new("/dev/video0"), None));
+    }
+
+    #[test]
+    fn a_video_consumer_is_a_camera_by_role_or_target() {
+        let cameras: HashSet<u32> = [89].into_iter().collect();
+        // pw-record camera consumer.
+        assert!(video_consumer_is_camera(
+            Some("Camera"),
+            Some("89"),
+            &cameras
+        ));
+        assert!(video_consumer_is_camera(Some("Camera"), None, &cameras));
+        assert!(video_consumer_is_camera(None, Some("89"), &cameras));
+        // Screen consumer points elsewhere.
+        assert!(!video_consumer_is_camera(
+            Some("Screen"),
+            Some("200"),
+            &cameras
+        ));
+        assert!(!video_consumer_is_camera(None, Some("200"), &cameras));
+        assert!(!video_consumer_is_camera(None, None, &cameras));
+    }
+
+    #[test]
+    fn a_camera_consumer_shows_webcam_not_screenshare() {
+        let mut data = PrivacyData::new(
+            vec![ApplicationNode {
+                id: 97,
+                media: Media::Camera,
+            }],
+            0,
+        );
+        assert!(data.webcam_access());
+        assert!(!data.screenshare_access());
+        assert!(!data.microphone_access());
+        assert!(!data.no_access());
+
+        let mut screen = PrivacyData::new(
+            vec![ApplicationNode {
+                id: 98,
+                media: Media::Video,
+            }],
+            0,
+        );
+        assert!(!screen.webcam_access());
+        assert!(screen.screenshare_access());
+        // Direct capture without a consumer still shows via fds.
+        screen = PrivacyData::new(Vec::new(), 1);
+        assert!(screen.webcam_access());
+        assert!(!screen.screenshare_access());
     }
 }
