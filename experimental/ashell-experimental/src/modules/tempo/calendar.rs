@@ -394,23 +394,23 @@ fn card(tempo: Tempo, chosen: RwSignal<Option<NaiveDate>>) -> Container {
         )
 }
 
-const WEEK: [Weekday; 7] = [
-    Weekday::Mon,
-    Weekday::Tue,
-    Weekday::Wed,
-    Weekday::Thu,
-    Weekday::Fri,
-    Weekday::Sat,
-    Weekday::Sun,
-];
+/// The weekdays of a week starting on `first`, in order.
+fn week_order(first: Weekday) -> [Weekday; 7] {
+    let mut week = [first; 7];
+    for index in 1..7 {
+        week[index] = week[index - 1].succ();
+    }
+    week
+}
 
-/// The month, from Monday, today marked, with a way to the months around it.
+/// The month, today marked, with a way to the months around it.
 fn month(tempo: Tempo, chosen: RwSignal<Option<NaiveDate>>) -> Container {
     let t = look();
 
     // How many months from this one the panel shows.
     let offset = create_signal(0i32);
     let today = create_memo(move || time::date(tempo.now.get(), tempo.zone().as_ref()));
+    let start = create_memo(move || tempo.config.with(|c| c.first_weekday()));
 
     let first = create_memo(move || {
         let this = today.get().with_day(1).expect("every month has a first");
@@ -483,17 +483,18 @@ fn month(tempo: Tempo, chosen: RwSignal<Option<NaiveDate>>) -> Container {
             container()
                 .width(fill())
                 .layout(Flex::column().spacing(size::S0_5.px()))
-                .child(week(WEEK.into_iter().map(weekday).collect()))
+                .child(move || week(week_order(start.get()).into_iter().map(weekday).collect()))
                 .children(move || {
                     let first = first.get();
                     let today = today.get();
+                    let first_weekday = start.get();
                     let skies: Vec<(NaiveDate, u32)> = tempo.weather.with(|data| {
                         data.as_ref()
                             .map(|data| data.days.iter().map(|d| (d.date, d.code)).collect())
                             .unwrap_or_default()
                     });
 
-                    days(first)
+                    days(first, first_weekday)
                         .chunks(7)
                         .map(|week_days| {
                             week(
@@ -512,9 +513,9 @@ fn month(tempo: Tempo, chosen: RwSignal<Option<NaiveDate>>) -> Container {
         )
 }
 
-/// The 42 days a month's grid shows, from the Monday on or before its first.
-fn days(first: NaiveDate) -> Vec<NaiveDate> {
-    let lead = first.weekday().num_days_from_monday() as i64;
+/// The 42 days a month's grid shows, from `first_weekday` on or before its first.
+fn days(first: NaiveDate, first_weekday: Weekday) -> Vec<NaiveDate> {
+    let lead = first.weekday().days_since(first_weekday) as i64;
     let start = first - chrono::Duration::days(lead);
 
     (0..42).map(|i| start + chrono::Duration::days(i)).collect()
@@ -633,7 +634,7 @@ mod tests {
     #[test]
     fn the_grid_starts_on_the_monday_before_the_first() {
         let first = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
-        let grid = days(first);
+        let grid = days(first, Weekday::Mon);
 
         assert_eq!(grid.len(), 42);
         assert_eq!(grid[0], NaiveDate::from_ymd_opt(2026, 10, 26).unwrap());
@@ -644,6 +645,27 @@ mod tests {
     fn a_month_starting_on_monday_starts_the_grid() {
         let first = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
 
-        assert_eq!(days(first)[0], first);
+        assert_eq!(days(first, Weekday::Mon)[0], first);
+    }
+
+    #[test]
+    fn the_grid_starts_on_a_sunday_first_week() {
+        let first = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        let grid = days(first, Weekday::Sun);
+
+        assert_eq!(grid[0], first);
+        assert_eq!(grid[0].weekday(), Weekday::Sun);
+        assert_eq!(
+            week_order(Weekday::Sun),
+            [
+                Weekday::Sun,
+                Weekday::Mon,
+                Weekday::Tue,
+                Weekday::Wed,
+                Weekday::Thu,
+                Weekday::Fri,
+                Weekday::Sat,
+            ]
+        );
     }
 }

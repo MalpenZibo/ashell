@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 
-use chrono::Locale;
+use chrono::{Locale, Weekday};
 use i18n_embed::{I18nAssets, LanguageLoader, fluent::FluentLanguageLoader};
 use log::warn;
 use serde::Deserialize;
@@ -122,6 +122,37 @@ pub fn use_localizer<R, F: FnOnce(&Localizer) -> R>(f: F) -> R {
 
 pub fn chrono_locale() -> Locale {
     use_localizer(|l| l.chrono)
+}
+
+/// The calendar's first weekday in the active locale.
+pub fn first_weekday() -> Weekday {
+    use_localizer(|l| first_weekday_from(l.chrono))
+}
+
+/// The calendar's first weekday for `locale`, by CLDR territory.
+pub fn first_weekday_from(locale: Locale) -> Weekday {
+    match territory(locale).as_deref() {
+        Some(
+            "AG" | "BD" | "BR" | "BT" | "BW" | "CA" | "CO" | "DO" | "ET" | "GT" | "HK" | "HN"
+            | "ID" | "IL" | "IN" | "IS" | "JP" | "KE" | "KH" | "KR" | "LA" | "MM" | "MT" | "MX"
+            | "NI" | "NP" | "PA" | "PE" | "PH" | "PK" | "PR" | "PT" | "PY" | "SA" | "SG" | "SV"
+            | "TH" | "TW" | "US" | "VE" | "WS" | "YE" | "ZA" | "ZW",
+        ) => Weekday::Sun,
+        Some(
+            "AF" | "BH" | "DJ" | "DZ" | "EG" | "IQ" | "IR" | "JO" | "KW" | "LY" | "OM" | "QA"
+            | "SD" | "SY",
+        ) => Weekday::Sat,
+        Some("MV") => Weekday::Fri,
+        _ => Weekday::Mon,
+    }
+}
+
+/// The territory in a locale name, e.g. `US` in `en_US`.
+fn territory(locale: Locale) -> Option<String> {
+    let name = locale.to_string();
+    let (_, rest) = name.split_once('_')?;
+    let country = rest.split(['@', '_']).next()?.to_string();
+    (!country.is_empty() && country.len() == 2).then_some(country)
 }
 
 pub fn unit_system() -> UnitSystem {
@@ -294,4 +325,70 @@ fn en_us_langid() -> LanguageIdentifier {
 
 fn celsius_to_fahrenheit(cel: i32) -> i32 {
     (cel as f64 * 9.0 / 5.0 + 32.0).round() as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sunday_first_territories() {
+        for locale in [
+            Locale::en_US,
+            Locale::en_CA,
+            Locale::ja_JP,
+            Locale::ko_KR,
+            Locale::zh_TW,
+            Locale::zh_HK,
+            Locale::en_PH,
+            Locale::he_IL,
+            Locale::es_MX,
+            Locale::pt_BR,
+            Locale::en_IN,
+            Locale::en_SG,
+            Locale::th_TH,
+            Locale::id_ID,
+            Locale::pt_PT,
+            Locale::is_IS,
+            Locale::en_ZA,
+            Locale::es_CO,
+        ] {
+            assert_eq!(first_weekday_from(locale), Weekday::Sun, "{locale}");
+        }
+    }
+
+    #[test]
+    fn saturday_first_territories() {
+        for locale in [Locale::ar_EG, Locale::fa_IR] {
+            assert_eq!(first_weekday_from(locale), Weekday::Sat, "{locale}");
+        }
+    }
+
+    #[test]
+    fn friday_first_territories() {
+        assert_eq!(first_weekday_from(Locale::dv_MV), Weekday::Fri);
+    }
+
+    #[test]
+    fn monday_elsewhere() {
+        for locale in [
+            Locale::en_GB,
+            Locale::de_DE,
+            Locale::fr_FR,
+            Locale::it_IT,
+            Locale::en_AU,
+            Locale::en_IE,
+            Locale::zh_CN,
+            Locale::POSIX,
+        ] {
+            assert_eq!(first_weekday_from(locale), Weekday::Mon, "{locale}");
+        }
+    }
+
+    #[test]
+    fn territory_ignores_modifiers() {
+        assert_eq!(first_weekday_from(Locale::de_AT_euro), Weekday::Mon);
+        assert_eq!(territory(Locale::de_AT_euro).as_deref(), Some("AT"));
+        assert_eq!(territory(Locale::POSIX), None);
+    }
 }

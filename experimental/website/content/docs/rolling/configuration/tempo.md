@@ -29,10 +29,12 @@ and how, is written on the items.
 | `timezones` | a list of time zones | `[]` | The time zones the time is told in, in turn. An IANA name (`"Europe/Rome"`, `"UTC"`) or a fixed offset (`"+09:00"`). The time is told in the first; with none, in the system's. |
 | `weather_location` | `"current"`, `{ city = "<name>" }`, `{ coordinates = [<latitude>, <longitude>] }` | none | Where the weather is for: where the IP address says, a place by name, or a point. With none there is no weather. |
 | `wind_speed_unit` | `"kmh"`, `"mph"`, `"ms"` | the locale's | How the wind is measured. |
+| `first_weekday` | `"monday"` … `"sunday"` | the locale's | The day the calendar starts with. |
 
 The temperatures follow the locale: Fahrenheit where it measures in it,
 Celsius elsewhere. The names of days and months, and whether the panel's
-times have 12 or 24 hours, follow it as well.
+times have 12 or 24 hours, follow it as well, as does the calendar's first
+weekday (unless `first_weekday` pins it).
 
 {% <note kind="info" title="Where the weather comes from"> %}
 The forecast comes from [Open-Meteo](https://open-meteo.com) every half

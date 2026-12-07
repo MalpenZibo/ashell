@@ -89,19 +89,15 @@ impl Tempo {
 
     fn calendar_with_theme<'a>(&'a self, theme: &AshellTheme) -> Element<'a, Message> {
         let locale = chrono_locale();
+        let first_weekday = self.config.resolved_first_weekday();
         let selected_date = self
             .selected_date
             .unwrap_or(self.naive_date(self.current_timezone_index));
 
         let current_month = selected_date.month0();
         let first_day_month = selected_date.with_day0(0).unwrap_or_default();
-        let day_of_week_first_day = first_day_month.weekday();
 
-        let mut current = first_day_month
-            .checked_sub_days(Days::new(
-                day_of_week_first_day.num_days_from_monday() as u64
-            ))
-            .unwrap_or_default();
+        let mut current = calendar_start(first_day_month, first_weekday);
 
         let weeks_in_month = if current
             .checked_add_days(Days::new(5 * 7))
@@ -134,28 +130,20 @@ impl Tempo {
             .width(Length::Fill)
             .align_y(Vertical::Center),
             Row::with_children(
-                [
-                    Weekday::Mon,
-                    Weekday::Tue,
-                    Weekday::Wed,
-                    Weekday::Thu,
-                    Weekday::Fri,
-                    Weekday::Sat,
-                    Weekday::Sun,
-                ]
-                .into_iter()
-                .map(|i| {
-                    text(
-                        NaiveDate::from_isoywd_opt(2000, 20, i)
-                            .expect("valid NaiveDate")
-                            .format_localized("%a", locale)
-                            .to_string(),
-                    )
-                    .align_x(Horizontal::Center)
-                    .width(Length::Fill)
-                    .into()
-                })
-                .collect::<Vec<Element<'a, Message>>>(),
+                week_order(first_weekday)
+                    .into_iter()
+                    .map(|i| {
+                        text(
+                            NaiveDate::from_isoywd_opt(2000, 20, i)
+                                .expect("valid NaiveDate")
+                                .format_localized("%a", locale)
+                                .to_string(),
+                        )
+                        .align_x(Horizontal::Center)
+                        .width(Length::Fill)
+                        .into()
+                    })
+                    .collect::<Vec<Element<'a, Message>>>(),
             )
             .width(Length::Fill)
             .spacing(theme.space.sm),
@@ -272,5 +260,69 @@ impl Tempo {
         .spacing(theme.space.lg)
         .width(225)
         .into()
+    }
+}
+
+/// The weekdays of a week starting on `first`, in order.
+fn week_order(first: Weekday) -> [Weekday; 7] {
+    let mut week = [first; 7];
+    for index in 1..7 {
+        week[index] = week[index - 1].succ();
+    }
+    week
+}
+
+/// The first `first_weekday` on or before `first`.
+fn calendar_start(first: NaiveDate, first_weekday: Weekday) -> NaiveDate {
+    first
+        .checked_sub_days(Days::new(first.weekday().days_since(first_weekday) as u64))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn week_order_starts_on_the_configured_day() {
+        assert_eq!(
+            week_order(Weekday::Sun),
+            [
+                Weekday::Sun,
+                Weekday::Mon,
+                Weekday::Tue,
+                Weekday::Wed,
+                Weekday::Thu,
+                Weekday::Fri,
+                Weekday::Sat,
+            ]
+        );
+        assert_eq!(
+            week_order(Weekday::Sat),
+            [
+                Weekday::Sat,
+                Weekday::Sun,
+                Weekday::Mon,
+                Weekday::Tue,
+                Weekday::Wed,
+                Weekday::Thu,
+                Weekday::Fri,
+            ]
+        );
+    }
+
+    #[test]
+    fn the_grid_starts_on_the_first_weekday() {
+        let first = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+
+        assert_eq!(
+            calendar_start(first, Weekday::Mon),
+            NaiveDate::from_ymd_opt(2026, 10, 26).unwrap()
+        );
+        assert_eq!(calendar_start(first, Weekday::Sun), first);
+        assert_eq!(
+            calendar_start(first, Weekday::Sat),
+            NaiveDate::from_ymd_opt(2026, 10, 31).unwrap()
+        );
     }
 }
