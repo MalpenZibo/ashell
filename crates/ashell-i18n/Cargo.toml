@@ -11,6 +11,8 @@ publish = false
 
 [dependencies]
 chrono = { workspace = true, features = ["unstable-locales"] }
+# Same version chrono pulls in, for the LC_TIME data behind `Locale`.
+pure-rust-locales = "0.8.2"
 # i18n-embed 0.16 does not build without `rust-embed`, even though the
 # catalogs are embedded with `include_str!`.
 i18n-embed = { version = "0.16", default-features = false, features = [

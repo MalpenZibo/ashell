@@ -1,6 +1,6 @@
-use ashell_i18n::{UnitSystem, unit_system};
+use ashell_i18n::{UnitSystem, first_weekday as locale_first_weekday, unit_system};
 use ashell_services::weather::{TemperatureUnit, WeatherLocation, WeatherQuery, WindSpeedUnit};
-use chrono::FixedOffset;
+use chrono::{FixedOffset, Weekday};
 use chrono_tz::Tz;
 use toml::{Table, Value};
 
@@ -12,6 +12,8 @@ pub struct TempoConfig {
     pub weather_location: Option<WeatherLocation>,
     /// The locale's when unset.
     pub wind_speed_unit: Option<WindSpeedUnit>,
+    /// The day the calendar starts with; the locale's when unset.
+    pub first_weekday: Option<Weekday>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -35,7 +37,14 @@ impl TempoConfig {
         let mut config = Self::default();
 
         for key in table.keys() {
-            if !["timezones", "weather_location", "wind_speed_unit"].contains(&key.as_str()) {
+            if ![
+                "timezones",
+                "weather_location",
+                "wind_speed_unit",
+                "first_weekday",
+            ]
+            .contains(&key.as_str())
+            {
                 warn(key, "unknown key, ignored".into());
             }
         }
@@ -79,6 +88,22 @@ impl TempoConfig {
             }
         }
 
+        if let Some(value) = table.get("first_weekday") {
+            match value.as_str() {
+                Some("monday") => config.first_weekday = Some(Weekday::Mon),
+                Some("tuesday") => config.first_weekday = Some(Weekday::Tue),
+                Some("wednesday") => config.first_weekday = Some(Weekday::Wed),
+                Some("thursday") => config.first_weekday = Some(Weekday::Thu),
+                Some("friday") => config.first_weekday = Some(Weekday::Fri),
+                Some("saturday") => config.first_weekday = Some(Weekday::Sat),
+                Some("sunday") => config.first_weekday = Some(Weekday::Sun),
+                _ => warn(
+                    "first_weekday",
+                    "expected \"monday\" to \"sunday\"".into(),
+                ),
+            }
+        }
+
         (config, problems)
     }
 
@@ -87,6 +112,10 @@ impl TempoConfig {
             UnitSystem::Metric => WindSpeedUnit::Kmh,
             UnitSystem::Imperial => WindSpeedUnit::Mph,
         })
+    }
+
+    pub fn first_weekday(&self) -> Weekday {
+        self.first_weekday.unwrap_or_else(locale_first_weekday)
     }
 
     pub fn weather_query(&self, language: String) -> Option<WeatherQuery> {
@@ -211,5 +240,24 @@ mod tests {
     #[test]
     fn without_a_location_there_is_no_weather() {
         assert_eq!(read("").0.weather_query("en".into()), None);
+    }
+
+    #[test]
+    fn the_calendar_starts_on_the_configured_weekday() {
+        assert_eq!(
+            read(r#"first_weekday = "sunday""#).0.first_weekday,
+            Some(Weekday::Sun)
+        );
+        assert_eq!(
+            read(r#"first_weekday = "monday""#).0.first_weekday,
+            Some(Weekday::Mon)
+        );
+        assert_eq!(read("").0.first_weekday(), Weekday::Mon);
+
+        let (config, problems) = read(r#"first_weekday = "funday""#);
+
+        assert_eq!(config.first_weekday, None);
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].starts_with("tempo.first_weekday"));
     }
 }

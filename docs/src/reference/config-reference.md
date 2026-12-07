@@ -195,6 +195,7 @@ timezones = ["America/New_York", "Europe/London"]
 weather_location = { City = "Rome" }   # "Current", { City = "..." } or { Coordinates = [lat, lon] }; omit to disable weather
 weather_indicator = "IconAndTemperature"  # "IconAndTemperature", "Icon" or "None"
 wind_speed_unit = "Kmh"                # Optional: "Kmh", "Mph" or "Ms"; defaults from the unit system
+first_weekday = "Sunday"               # Optional: "Monday" through "Sunday"; defaults from the locale
 ```
 
 ## Notifications Module

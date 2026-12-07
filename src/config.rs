@@ -571,6 +571,8 @@ pub struct TempoModuleConfig {
     pub weather_indicator: WeatherIndicator,
     #[serde(default)]
     pub wind_speed_unit: Option<WindSpeedUnit>,
+    #[serde(default)]
+    pub first_weekday: Option<FirstWeekday>,
 }
 
 impl TempoModuleConfig {
@@ -582,6 +584,12 @@ impl TempoModuleConfig {
                 UnitSystem::Metric => WindSpeedUnit::Kmh,
             },
         }
+    }
+
+    pub fn resolved_first_weekday(&self) -> chrono::Weekday {
+        self.first_weekday
+            .map(FirstWeekday::weekday)
+            .unwrap_or_else(ashell_i18n::first_weekday)
     }
 
     fn validate(&mut self) {
@@ -642,6 +650,33 @@ impl Default for TempoModuleConfig {
             weather_location: None,
             weather_indicator: WeatherIndicator::IconAndTemperature,
             wind_speed_unit: None,
+            first_weekday: None,
+        }
+    }
+}
+
+/// The calendar's first weekday; the locale's when unset.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirstWeekday {
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+    Sunday,
+}
+
+impl FirstWeekday {
+    pub fn weekday(self) -> chrono::Weekday {
+        match self {
+            Self::Monday => chrono::Weekday::Mon,
+            Self::Tuesday => chrono::Weekday::Tue,
+            Self::Wednesday => chrono::Weekday::Wed,
+            Self::Thursday => chrono::Weekday::Thu,
+            Self::Friday => chrono::Weekday::Fri,
+            Self::Saturday => chrono::Weekday::Sat,
+            Self::Sunday => chrono::Weekday::Sun,
         }
     }
 }
@@ -2671,5 +2706,17 @@ mod tests {
         assert!(parse_config("position = \"unterminated").is_err());
         assert!(parse_config("[bar").is_err());
         assert!(parse_config("position = 5").is_err());
+    }
+
+    #[test]
+    fn tempo_first_weekday_overrides_the_locale() {
+        assert_eq!(
+            parse("").unwrap().tempo.resolved_first_weekday(),
+            chrono::Weekday::Mon
+        );
+        let sunday = parse("[tempo]\nfirst_weekday = \"Sunday\"").unwrap().tempo;
+        assert_eq!(sunday.first_weekday, Some(FirstWeekday::Sunday));
+        assert_eq!(sunday.resolved_first_weekday(), chrono::Weekday::Sun);
+        assert!(parse("[tempo]\nfirst_weekday = \"Funday\"").is_err());
     }
 }
