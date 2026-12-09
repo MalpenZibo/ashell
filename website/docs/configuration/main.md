@@ -93,9 +93,10 @@ referring to Rust modules.
 Ashell supports localization through two independent root-level options.
 
 - `language` controls the language used for translated UI strings.
-- `region` controls locale-dependent formatting: the date/time format and the
+- `region` controls locale-dependent formatting: the date/time format, the
   unit system (metric vs. imperial), which in turn affects things like the
-  temperature unit and the default wind speed unit.
+  temperature unit and the default wind speed unit, and the weekday the
+  calendar starts with.
 
 Both accept a BCP-47 / POSIX-style locale identifier (e.g. `"en-US"`, `"it-IT"`).
 They are optional and fall back to your environment: `language` resolves from
@@ -135,8 +136,9 @@ Italian date formatting.
 Imperial means Fahrenheit for temperatures and mph for wind speed.
 
 Individual modules can opt out of the unit system: see
-[`system_info.temperature.units`](./modules/system_info.md#temperature) and
-[`tempo.wind_speed_unit`](./modules/tempo.md).
+[`system_info.temperature.units`](./modules/system_info.md#temperature),
+[`tempo.wind_speed_unit`](./modules/tempo.md) and
+[`tempo.first_weekday`](./modules/tempo.md).
 
 ## Outputs
 
