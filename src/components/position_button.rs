@@ -484,6 +484,7 @@ where
                     }
                 } else if state.is_hovered {
                     state.is_hovered = false;
+                    shell.request_redraw();
                     if let Some(on_unhover) = self.on_unhover.as_ref() {
                         shell.publish(on_unhover.clone());
                     }
@@ -494,6 +495,7 @@ where
                 let state = tree.state.downcast_mut::<State>();
                 if state.is_hovered {
                     state.is_hovered = false;
+                    shell.request_redraw();
                     if let Some(on_unhover) = self.on_unhover.as_ref() {
                         shell.publish(on_unhover.clone());
                     }
