@@ -12,7 +12,7 @@ use iced::{
     mouse::Cursor,
     widget::{
         canvas,
-        canvas::{Fill, Geometry, Path, Program, fill, path},
+        canvas::{Geometry, Path, Program, path},
         container,
     },
 };
@@ -34,13 +34,8 @@ const TILE_GAP: f32 = 1.0;
 // a little shorter than a single-window one.
 const EDGE_SLACK: f32 = 1.0;
 // Width of the tab strip drawn along the left edge of a tabbed tile, mirroring
-// niri's tab indicator. It sits in a slot cut into the tile, TILE_GAP clear
-// of the slot's edges.
+// niri's tab indicator. The tile body sits TILE_GAP to its right.
 const TAB_STRIP_W: f32 = 2.0;
-// How far a tabbed tile's strip slot is inset from the tile's left, top and
-// bottom edges: the tile body wraps around the slot, so the tile keeps its
-// outline and its rounded corners.
-const STRIP_INSET: f32 = 1.0;
 
 /// An axis-aligned rectangle `(x, y, w, h)` in some 2D space.
 type Rect = (f32, f32, f32, f32);
@@ -244,46 +239,39 @@ impl<Message> Program<Message> for MinimapProgram<'_> {
             // neighbour, so adjacent tiles stay separated while outer edges
             // stay flush. Tile sizes are already >= MIN_TILE from layout, so
             // the inset leaves at least a sliver visible.
-            let radius = use_theme(|t| t.radius.sm);
+            // Capped at the strip's width, so on a tabbed tile the rounding
+            // stays within the strip and doesn't swallow the first and last tab.
+            let radius = use_theme(|t| t.radius.sm).min(TAB_STRIP_W);
             for t in &self.canvas.tiles {
                 let origin = Point::new(t.x, t.y);
                 let size = Size::new(t.w - t.inset_r, t.h - t.inset_b);
-                let color = tile_color(t.role, theme);
-                let r = clamp_radius(radius, size);
-                match tab_slot(origin, size, t.tabs.len()) {
-                    // A tabbed tile keeps its full outline and gets a slot cut
-                    // into its left edge holding one strip segment per tab, so
-                    // the outline rounds like any other tile's. The slot's
-                    // corners follow the tile's outer ones, concentrically.
-                    Some((slot_origin, slot_size)) => {
-                        let slot_r = (r - STRIP_INSET).max(0.0);
-                        let slot_corners = [t.outer[0], false, false, t.outer[3]];
-                        let body = Path::new(|b| {
-                            rounded_rect(b, origin, size, t.outer, r);
-                            rounded_rect(b, slot_origin, slot_size, slot_corners, slot_r);
-                        });
+                if fits_tab_strip(size, t.tabs.len()) {
+                    // The strip and the body split the tile's rounded
+                    // outline, TILE_GAP apart.
+                    let tile = Rectangle::new(origin, size);
+                    let r = clamp_radius(radius, size);
+                    let body_dx = TAB_STRIP_W + TILE_GAP;
+                    let body = Rectangle::new(
+                        Point::new(origin.x + body_dx, origin.y),
+                        Size::new(size.width - body_dx, size.height),
+                    );
+                    frame.fill(
+                        &Path::new(|b| outline_within(b, tile, t.outer, r, body)),
+                        tile_color(t.role, theme),
+                    );
+                    for (segment, role) in tab_segments(tile, t.tabs.len()).zip(&t.tabs) {
                         frame.fill(
-                            &body,
-                            Fill {
-                                style: color.into(),
-                                rule: fill::Rule::EvenOdd,
-                            },
-                        );
-                        draw_tab_strip(
-                            frame,
-                            slot_origin,
-                            slot_size,
-                            &t.tabs,
-                            slot_corners,
-                            (slot_r - TILE_GAP).max(0.0),
-                            theme,
+                            &Path::new(|b| outline_within(b, tile, t.outer, r, segment)),
+                            tile_color(*role, theme),
                         );
                     }
+                } else {
                     // Too small for a strip: the body carries what it would show.
-                    None => frame.fill(
+                    let r = clamp_radius(radius, size);
+                    frame.fill(
                         &Path::new(|b| rounded_rect(b, origin, size, t.outer, r)),
                         tile_color(role_without_strip(t.role, &t.tabs), theme),
-                    ),
+                    );
                 }
             }
         });
@@ -303,68 +291,75 @@ fn role_without_strip(role: TileRole, tabs: &[TileRole]) -> TileRole {
     }
 }
 
-/// The slot cut into a tabbed tile's left edge for its tab strip: inset by
-/// STRIP_INSET from the tile's left, top and bottom edges, wide enough for
-/// the strip with TILE_GAP on both sides. `None` if the tile isn't tabbed or
-/// is too small to keep a body beside the slot and a pixel per tab in it.
-fn tab_slot(origin: Point, size: Size, tabs: usize) -> Option<(Point, Size)> {
-    let slot_w = TAB_STRIP_W + 2.0 * TILE_GAP;
-    let slot_h = size.height - 2.0 * STRIP_INSET;
-    let fits =
-        size.width >= STRIP_INSET + slot_w + MIN_TILE && slot_h - 2.0 * TILE_GAP >= tabs as f32;
-    (tabs > 0 && fits).then(|| {
-        (
-            Point::new(origin.x + STRIP_INSET, origin.y + STRIP_INSET),
-            Size::new(slot_w, slot_h),
-        )
-    })
+/// Whether a tile of `size` with `tabs` tabs gets a tab strip: it must be
+/// tabbed, keep a body beside the strip and have a pixel per tab.
+fn fits_tab_strip(size: Size, tabs: usize) -> bool {
+    tabs > 0 && size.width >= TAB_STRIP_W + TILE_GAP + MIN_TILE && size.height >= tabs as f32
 }
 
-/// Draw a tabbed column's tab strip inside its slot: `tabs.len()` segments
-/// stacked in a `TAB_STRIP_W`-wide column, TILE_GAP clear of the slot's
-/// edges and separated by TILE_GAP when there is room for it. The first
-/// segment takes the slot's rounded top-left corner and the last its
-/// bottom-left one.
-fn draw_tab_strip(
-    frame: &mut canvas::Frame,
-    slot_origin: Point,
-    slot_size: Size,
-    tabs: &[TileRole],
-    slot_corners: Corners,
-    radius: f32,
-    theme: &Theme,
-) {
-    let (x, y) = (slot_origin.x + TILE_GAP, slot_origin.y + TILE_GAP);
-    let h = slot_size.height - 2.0 * TILE_GAP;
-    let n = tabs.len() as f32;
-    let gap = if h - (n - 1.0) * TILE_GAP >= n {
+/// The tab strip's segments on the left edge of `tile`, top to bottom,
+/// separated by TILE_GAP when there is room for it.
+fn tab_segments(tile: Rectangle, tabs: usize) -> impl Iterator<Item = Rectangle> {
+    let n = tabs as f32;
+    let gap = if tile.height - (n - 1.0) * TILE_GAP >= n {
         TILE_GAP
     } else {
         0.0
     };
-    let seg_h = (h - (n - 1.0) * gap) / n;
-    for (i, role) in tabs.iter().enumerate() {
-        let corners = [
-            slot_corners[0] && i == 0,
-            false,
-            false,
-            slot_corners[3] && i + 1 == tabs.len(),
-        ];
-        let seg_size = Size::new(TAB_STRIP_W, seg_h);
-        let r = clamp_radius(radius, seg_size);
-        frame.fill(
-            &Path::new(|b| {
-                rounded_rect(
-                    b,
-                    Point::new(x, y + i as f32 * (seg_h + gap)),
-                    seg_size,
-                    corners,
-                    r,
-                );
-            }),
-            tile_color(*role, theme),
-        );
+    let seg_h = (tile.height - (n - 1.0) * gap) / n;
+    (0..tabs).map(move |i| {
+        Rectangle::new(
+            Point::new(tile.x, tile.y + i as f32 * (seg_h + gap)),
+            Size::new(TAB_STRIP_W, seg_h),
+        )
+    })
+}
+
+/// Add to `b` the part of `tile`, rounded at `corners` by `radius`, that lies
+/// within `clip`, so the pieces of a tile follow its outline. The rounded
+/// corners are approximated by line segments.
+fn outline_within(
+    b: &mut path::Builder,
+    tile: Rectangle,
+    corners: Corners,
+    radius: f32,
+    clip: Rectangle,
+) {
+    const ARC_STEPS: usize = 8;
+    let [tl, tr, br, bl] = corners;
+    let (left, right) = (tile.x, tile.x + tile.width);
+    // How far a rounded corner pulls the edge in, `dx` from the tile's side.
+    let sag = |rounded: bool, dx: f32| {
+        if rounded && dx < radius {
+            radius - (radius * radius - (radius - dx).powi(2)).max(0.0).sqrt()
+        } else {
+            0.0
+        }
+    };
+    let top = |x: f32| (tile.y + sag(tl, x - left).max(sag(tr, right - x))).max(clip.y);
+    let bottom = |x: f32| {
+        let edge = tile.y + tile.height - sag(bl, x - left).max(sag(br, right - x));
+        edge.min(clip.y + clip.height).max(top(x))
+    };
+
+    let (x0, x1) = (clip.x, clip.x + clip.width);
+    let mut xs = vec![x0, x1];
+    for k in 0..=ARC_STEPS {
+        let d = radius * k as f32 / ARC_STEPS as f32;
+        xs.extend([left + d, right - d]);
     }
+    xs.retain(|x| (x0..=x1).contains(x));
+    xs.sort_by(f32::total_cmp);
+    xs.dedup();
+
+    b.move_to(Point::new(xs[0], top(xs[0])));
+    for &x in &xs[1..] {
+        b.line_to(Point::new(x, top(x)));
+    }
+    for &x in xs.iter().rev() {
+        b.line_to(Point::new(x, bottom(x)));
+    }
+    b.close();
 }
 
 /// Clamp a corner radius so the rounding fits a rectangle of `size`.
@@ -928,15 +923,13 @@ mod tests {
     }
 
     #[test]
-    fn tab_slot_needs_room_for_body_and_tabs() {
-        let origin = Point::new(0.0, 0.0);
-        // Width: STRIP_INSET + TAB_STRIP_W + 2 * TILE_GAP for the slot, plus
-        // MIN_TILE of body.
-        assert!(tab_slot(origin, Size::new(7.0, 16.0), 2).is_some());
-        assert!(tab_slot(origin, Size::new(6.9, 16.0), 2).is_none());
-        // Height: 2 * STRIP_INSET + 2 * TILE_GAP, plus a pixel per tab.
-        assert!(tab_slot(origin, Size::new(20.0, 7.0), 3).is_some());
-        assert!(tab_slot(origin, Size::new(20.0, 6.9), 3).is_none());
-        assert!(tab_slot(origin, Size::new(20.0, 16.0), 0).is_none());
+    fn tab_strip_needs_room_for_body_and_tabs() {
+        // Width: TAB_STRIP_W + TILE_GAP for the strip, plus MIN_TILE of body.
+        assert!(fits_tab_strip(Size::new(5.0, 16.0), 2));
+        assert!(!fits_tab_strip(Size::new(4.9, 16.0), 2));
+        // Height: a pixel per tab.
+        assert!(fits_tab_strip(Size::new(20.0, 3.0), 3));
+        assert!(!fits_tab_strip(Size::new(20.0, 2.9), 3));
+        assert!(!fits_tab_strip(Size::new(20.0, 16.0), 0));
     }
 }
