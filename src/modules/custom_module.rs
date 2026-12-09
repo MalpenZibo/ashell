@@ -1,5 +1,5 @@
 use crate::{
-    components::icons::{DynamicIcon, StaticIcon, icon},
+    components::icons::{DynamicIcon, StaticIcon, icon_mono},
     components::{ButtonUIRef, position_button},
     config::{CustomModuleDef, ModuleName},
     theme::{transparent_button_style, use_theme},
@@ -221,14 +221,14 @@ impl Custom {
                 .unwrap_or_else(|| Space::new().width(Length::Shrink).into()),
             crate::config::CustomModuleType::Button => {
                 let mut icon_element = self.config.icon.as_ref().map_or_else(
-                    || icon(StaticIcon::None),
-                    |text| icon(DynamicIcon(text.clone())),
+                    || icon_mono(StaticIcon::None),
+                    |text| icon_mono(DynamicIcon(text.clone())),
                 );
 
                 if let Some(icons_map) = &self.config.icons {
                     for (re, icon_str) in icons_map {
                         if re.is_match(&self.data.alt) {
-                            icon_element = icon(DynamicIcon(icon_str.clone()));
+                            icon_element = icon_mono(DynamicIcon(icon_str.clone()));
                             break; // Use the first match
                         }
                     }

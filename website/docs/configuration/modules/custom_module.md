@@ -22,7 +22,9 @@ Ashell comes with a set of default icons that are used internally.
 If you specify a font icon in the custom module configuration remember
 to install the font with that icon on your system.
 
-For example you can use [Nerd Fonts](https://www.nerdfonts.com/)
+For example you can use [Nerd Fonts](https://www.nerdfonts.com/).
+Custom module icons are drawn with `Symbols Nerd Font Mono`, so install
+the Mono variant of the Nerd Fonts symbols.
 
 :::
 
