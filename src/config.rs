@@ -2,6 +2,7 @@ use crate::app::Message;
 use crate::services::upower::PeripheralDeviceKind;
 use crate::theme::Space;
 use ashell_i18n::{TemperatureUnit, UnitSystem, unit_system};
+use ashell_services::system_info::TemperatureSensor;
 use hex_color::HexColor;
 use iced::futures::StreamExt;
 use iced::{Color, Subscription, futures::SinkExt, stream::channel, theme::palette};
@@ -300,29 +301,6 @@ impl Default for SystemInfoMemory {
 
 const DEFAULT_TEMP_WARN_CELSIUS: i32 = 60;
 const DEFAULT_TEMP_ALERT_CELSIUS: i32 = 80;
-
-#[derive(Deserialize, Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub enum TemperatureSensorType {
-    #[default]
-    Cpu,
-    Gpu,
-    Acpi,
-    Nvme,
-}
-
-/// A type keyword (auto-detected) or an exact sensor label.
-#[derive(Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
-#[serde(untagged)]
-pub enum TemperatureSensor {
-    Type(TemperatureSensorType),
-    Label(String),
-}
-
-impl Default for TemperatureSensor {
-    fn default() -> Self {
-        Self::Type(TemperatureSensorType::default())
-    }
-}
 
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default)]
@@ -2664,6 +2642,40 @@ mod tests {
                 "appearance.modules.default.spacing",
             ]
         );
+    }
+
+    #[test]
+    fn temperature_sensor_is_a_kind_or_a_label() {
+        use ashell_services::system_info::SensorKind;
+
+        let sensor = |value: &str| {
+            parse(&format!("[system_info.temperature]\nsensor = {value}"))
+                .unwrap()
+                .system_info
+                .temperature
+                .sensor
+        };
+
+        assert_eq!(
+            parse("").unwrap().system_info.temperature.sensor,
+            TemperatureSensor::Kind(SensorKind::Cpu)
+        );
+        for (value, kind) in [
+            ("Cpu", SensorKind::Cpu),
+            ("Gpu", SensorKind::Gpu),
+            ("Acpi", SensorKind::Acpi),
+            ("Nvme", SensorKind::Nvme),
+        ] {
+            assert_eq!(
+                sensor(&format!("\"{value}\"")),
+                TemperatureSensor::Kind(kind)
+            );
+        }
+        assert_eq!(
+            sensor("\"k10temp Tctl\""),
+            TemperatureSensor::Label("k10temp Tctl".into())
+        );
+        assert_eq!(sensor("\"gpu\""), TemperatureSensor::Label("gpu".into()));
     }
 
     #[test]
