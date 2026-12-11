@@ -99,9 +99,10 @@ special_workspace_colors = ["#fab387"]
 
 ```toml
 [updates]
-check_cmd = "checkupdates | wc -l"    # Command to check for updates
+check_cmd = "checkupdates"             # Command that prints the pending updates
 update_cmd = "foot -e sudo pacman -Syu" # Command to run updates
-interval = 3600                         # Check interval in seconds
+interval = 3600                         # Check interval in seconds (at least 60)
+format = "lines"                        # "lines" (default): `package old -> new`; "json": a JSON array of updates
 ```
 
 If the `[updates]` section is omitted entirely, the Updates module is disabled.

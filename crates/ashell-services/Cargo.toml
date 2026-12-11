@@ -95,6 +95,19 @@ serde = ["dep:serde"]
 # Test helpers, for dev-dependencies only: PasswordRequestId::for_tests
 testing = []
 throttle = ["dep:pin-project-lite", "dep:tokio", "tokio/time"]
+updates = [
+    "dep:anyhow",
+    "dep:log",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:tokio",
+    "serde/std",
+    "tokio/macros",
+    "tokio/process",
+    "tokio/rt",
+    "tokio/sync",
+    "tokio/time",
+]
 upower = ["throttle", "dep:anyhow", "dep:log", "dep:tokio", "dep:zbus"]
 weather = [
     "dep:anyhow",

@@ -117,7 +117,7 @@ alert_threshold = 80
 
 # Updates checker
 [updates]
-check_cmd = "checkupdates | wc -l"
+check_cmd = "checkupdates"
 update_cmd = "foot -e sudo pacman -Syu"
 interval = 3600
 ```

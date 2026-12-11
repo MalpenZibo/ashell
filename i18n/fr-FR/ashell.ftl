@@ -5,6 +5,7 @@ app-name = ashell
 
 ## Module mises à jour
 updates-up-to-date = À jour ;)
+updates-check-failed = Impossible de vérifier les mises à jour
 updates-available =
     { $count ->
         [one] { $count } mise à jour disponible
