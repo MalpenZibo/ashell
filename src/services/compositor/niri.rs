@@ -544,6 +544,12 @@ fn map_state(niri: &EventStreamState, outputs: &OutputLayout) -> CompositorState
         .windows
         .windows
         .values()
+        // niri doesn't report the stacking order: focusing a window raises it,
+        // so the most recently focused one is taken to be on top.
+        .sorted_by_key(|w| {
+            let focus = w.focus_timestamp.map(|t| (t.secs, t.nanos));
+            (w.is_focused, focus)
+        })
         .map(|w| {
             // A tabbed column is a single slot holding every window as a tab,
             // in niri's tile order.

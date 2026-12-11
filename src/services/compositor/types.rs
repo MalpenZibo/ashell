@@ -155,8 +155,8 @@ pub struct CompositorState {
     /// back to `active_workspace_ids`, whose ordering is backend-defined.
     pub focused_workspace_id: Option<i32>,
     pub active_window: Option<ActiveWindow>,
-    /// Per-window state. Only the Niri backend fills it; it's empty on the
-    /// other backends.
+    /// Per-window state, bottom to top in stacking order. Only the Niri
+    /// backend fills it; it's empty on the other backends.
     pub windows: Vec<CompositorWindow>,
     pub keyboard_layout: String,
     pub submap: Option<String>,

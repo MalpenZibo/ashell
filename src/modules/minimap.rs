@@ -4,7 +4,7 @@ use crate::{
         ReadOnlyService, ServiceEvent,
         compositor::{CompositorService, CompositorState, CompositorWindow},
     },
-    theme::use_theme,
+    theme::{lerp_color, use_theme},
 };
 use iced::{
     Alignment, Color, Element, Length, Point, Rectangle, Renderer, Size, Subscription, SurfaceId,
@@ -36,8 +36,15 @@ const EDGE_SLACK: f32 = 1.0;
 // Width of the tab strip drawn along the left edge of a tabbed tile, mirroring
 // niri's tab indicator. The tile body sits TILE_GAP to its right.
 const TAB_STRIP_W: f32 = 2.0;
+// The viewport's outline is drawn outside its columns, which keep the full
+// height: a view shorter than its columns would read as if niri scrolled them
+// vertically.
 const VIEWPORT_STROKE_W: f32 = 1.0;
-const FLOATING_STROKE_W: f32 = 1.0;
+// Background-coloured ring around a floating window, parting it from what's
+// beneath.
+const FLOATING_GAP: f32 = 1.0;
+const FLOATING_RADIUS: f32 = 1.0;
+const FLOATING_MIN: Size = Size::new(4.0, 3.0);
 
 /// An axis-aligned rectangle `(x, y, w, h)` in some 2D space.
 type Rect = (f32, f32, f32, f32);
@@ -203,6 +210,14 @@ fn tile_color(role: TileRole, theme: &Theme) -> Color {
     }
 }
 
+/// Lighter than a tile, so an unfocused floating window stands out over one.
+fn floating_color(role: TileRole, theme: &Theme) -> Color {
+    match role {
+        TileRole::Normal => lerp_color(tile_color(role, theme), theme.palette().text, 0.35),
+        role => tile_color(role, theme),
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Shape {
     /// Tiled window: a filled rectangle, inset on sides with a neighbour.
@@ -233,7 +248,7 @@ impl CanvasTile {
     /// halo.
     fn halo(&self) -> f32 {
         match self.shape {
-            Shape::Floating => FLOATING_STROKE_W,
+            Shape::Floating => FLOATING_GAP,
             Shape::Tile => 0.0,
         }
     }
@@ -313,52 +328,63 @@ impl<Message> Program<Message> for MinimapProgram<'_> {
                 }
             }
 
-            // Viewport outline over the tiles, rounded like the map's outline.
-            // Stroked rectangles centre the stroke on the path, so nudge the
-            // rect inward to keep it aligned with the canvas extent, and
-            // shrink the radius with it so the outer edge keeps the theme's.
-            if let Some((vx, vy, vw, vh)) = self.canvas.viewport {
-                let inset = VIEWPORT_STROKE_W / 2.0;
-                let size = Size::new(
-                    (vw - VIEWPORT_STROKE_W).max(0.0),
-                    (vh - VIEWPORT_STROKE_W).max(0.0),
+            // Floating windows over the tiles, bottom to top, each parted from
+            // what's beneath it by a gap. The gap is painted only over shapes
+            // already drawn, so over empty space it shows nothing.
+            let gap = theme.palette().background;
+            let mut beneath: Vec<Rectangle> = self
+                .canvas
+                .tiles
+                .iter()
+                .filter(|t| matches!(t.shape, Shape::Tile))
+                .map(|t| {
+                    Rectangle::new(
+                        Point::new(t.x, t.y),
+                        Size::new(t.w - t.inset_r, t.h - t.inset_b),
+                    )
+                })
+                .collect();
+            for t in &self.canvas.tiles {
+                if !matches!(t.shape, Shape::Floating) {
+                    continue;
+                }
+                let size = Size::new(t.w, t.h);
+                let r = clamp_radius(FLOATING_RADIUS, size);
+                let ring_origin = Point::new(t.x - FLOATING_GAP, t.y - FLOATING_GAP);
+                let ring_size = Size::new(t.w + 2.0 * FLOATING_GAP, t.h + 2.0 * FLOATING_GAP);
+                let ring = Rectangle::new(ring_origin, ring_size);
+                for under in &beneath {
+                    if let Some(clip) = under.intersection(&ring) {
+                        frame.fill(
+                            &Path::new(|b| {
+                                outline_within(b, ring, t.outer, r + FLOATING_GAP, clip);
+                            }),
+                            gap,
+                        );
+                    }
+                }
+                frame.fill(
+                    &Path::new(|b| rounded_rect(b, Point::new(t.x, t.y), size, t.outer, r)),
+                    floating_color(t.role, theme),
                 );
-                let r = clamp_radius((radius - inset).max(0.0), size);
+                beneath.push(Rectangle::new(Point::new(t.x, t.y), size));
+            }
+
+            // The viewport's outline on top, just outside the area it shows.
+            // A stroke is centred on its path, so the path runs half a stroke
+            // out.
+            if let Some((vx, vy, vw, vh)) = self.canvas.viewport {
+                let half = VIEWPORT_STROKE_W / 2.0;
+                let size = Size::new(vw + VIEWPORT_STROKE_W, vh + VIEWPORT_STROKE_W);
+                let r = clamp_radius(radius - half, size);
                 let path = Path::new(|b| {
-                    rounded_rect(b, Point::new(vx + inset, vy + inset), size, [true; 4], r);
+                    rounded_rect(b, Point::new(vx - half, vy - half), size, [true; 4], r);
                 });
                 frame.stroke(
                     &path,
                     Stroke::default()
                         .with_width(VIEWPORT_STROKE_W)
                         .with_color(theme.palette().text),
-                );
-            }
-
-            // Floating windows on top of everything, each a standalone shape
-            // with all its corners rounded. A halo in the canvas background
-            // colour separates the floating fill from inactive tiles beneath
-            // it, which would otherwise share the same colour and merge; its
-            // radius grows by its width so the two stay concentric.
-            let halo = theme.extended_palette().background.base.color;
-            for t in &self.canvas.tiles {
-                if !matches!(t.shape, Shape::Floating) {
-                    continue;
-                }
-                let size = Size::new(t.w, t.h);
-                let r = clamp_radius(radius, size);
-                let halo_origin = Point::new(t.x - FLOATING_STROKE_W, t.y - FLOATING_STROKE_W);
-                let halo_size =
-                    Size::new(t.w + 2.0 * FLOATING_STROKE_W, t.h + 2.0 * FLOATING_STROKE_W);
-                frame.fill(
-                    &Path::new(|b| {
-                        rounded_rect(b, halo_origin, halo_size, t.outer, r + FLOATING_STROKE_W);
-                    }),
-                    halo,
-                );
-                frame.fill(
-                    &Path::new(|b| rounded_rect(b, Point::new(t.x, t.y), size, t.outer, r)),
-                    tile_color(t.role, theme),
                 );
             }
         });
@@ -588,8 +614,8 @@ fn layout_tiled<'a>(
 
 /// Build the minimap in one workspace-layout coordinate space: tiled windows
 /// from their grid index, floating windows from their absolute `floating_pos`,
-/// and the output's viewport drawn as an outlined rectangle. Returns `None`
-/// only when there are neither windows nor a viewport to draw.
+/// and the output's viewport drawn as an outline around the area it shows.
+/// Returns `None` only when there are neither windows nor a viewport to draw.
 fn build_canvas(windows: &[&CompositorWindow], viewport: Option<Rect>) -> Option<MinimapCanvas> {
     let tiled: Vec<&CompositorWindow> =
         windows.iter().copied().filter(|w| !w.is_floating).collect();
@@ -617,16 +643,28 @@ fn build_canvas(windows: &[&CompositorWindow], viewport: Option<Rect>) -> Option
         return None;
     }
 
-    // Bounding box over everything placed in layout space (windows + viewport).
-    let mut bounds: Vec<Rect> = measured.iter().map(|t| t.rect).collect();
-    bounds.extend(floating.iter().map(|(r, _)| *r));
-    bounds.extend(viewport);
-    let min_x = bounds.iter().map(|r| r.0).fold(f32::MAX, f32::min);
-    let min_y = bounds.iter().map(|r| r.1).fold(f32::MAX, f32::min);
-    let max_x = bounds.iter().map(|r| r.0 + r.2).fold(f32::MIN, f32::max);
-    let max_y = bounds.iter().map(|r| r.1 + r.3).fold(f32::MIN, f32::max);
+    // Vertically the map spans the columns, which fill the view's height
+    // between its gaps and bars, or the view itself on an empty layout.
+    let span = |rects: &mut dyn Iterator<Item = Rect>| {
+        rects.fold((f32::MAX, f32::MIN), |(lo, hi), (_, y, _, h)| {
+            (lo.min(y), hi.max(y + h))
+        })
+    };
+    let (top, bottom) = if !measured.is_empty() {
+        span(&mut measured.iter().map(|t| t.rect))
+    } else if let Some(v) = viewport {
+        span(&mut std::iter::once(v))
+    } else {
+        span(&mut floating.iter().map(|(r, _)| *r))
+    };
+
+    let mut xs: Vec<Rect> = measured.iter().map(|t| t.rect).collect();
+    xs.extend(floating.iter().map(|(r, _)| *r));
+    xs.extend(viewport);
+    let min_x = xs.iter().map(|r| r.0).fold(f32::MAX, f32::min);
+    let max_x = xs.iter().map(|r| r.0 + r.2).fold(f32::MIN, f32::max);
     let layout_w = (max_x - min_x).max(1.0);
-    let layout_h = (max_y - min_y).max(1.0);
+    let layout_h = (bottom - top).max(1.0);
     let scale = (MAX_H / layout_h).min(MAX_W / layout_w);
 
     // Tiled pass in canvas space. The tiled grid's layout origin is x = 0,
@@ -634,7 +672,7 @@ fn build_canvas(windows: &[&CompositorWindow], viewport: Option<Rect>) -> Option
     // inactive the re-flowed positions match the scaled layout exactly, so
     // tiles stay aligned with the viewport and floating windows; once it
     // engages, tiles shift rather than overlap.
-    let (dx, dy) = (-min_x * scale, -min_y * scale);
+    let dx = -min_x * scale;
     let placed = layout_tiled(&tiled, scale, MIN_TILE);
 
     let mut tiles: Vec<CanvasTile> = placed
@@ -643,7 +681,7 @@ fn build_canvas(windows: &[&CompositorWindow], viewport: Option<Rect>) -> Option
             let (x, y, w, h) = t.rect;
             CanvasTile {
                 x: x + dx,
-                y: y + dy,
+                y,
                 w,
                 h,
                 inset_r: if t.neighbor_right { TILE_GAP } else { 0.0 },
@@ -659,54 +697,60 @@ fn build_canvas(windows: &[&CompositorWindow], viewport: Option<Rect>) -> Option
             }
         })
         .collect();
-    tiles.extend(floating.iter().map(|&((x, y, w, h), role)| CanvasTile {
-        x: (x - min_x) * scale,
-        y: (y - min_y) * scale,
-        w: (w * scale).max(MIN_TILE),
-        h: (h * scale).max(MIN_TILE),
-        inset_r: 0.0,
-        inset_b: 0.0,
-        // A floating window is a shape of its own: every corner is outer.
-        outer: [true; 4],
-        role,
-        tabs: Vec::new(),
-        shape: Shape::Floating,
+
+    // The span in canvas space, as tall as the re-flowed columns.
+    let span_h = tiles
+        .iter()
+        .map(|t| t.y + t.h)
+        .fold(layout_h * scale, f32::max);
+
+    // Floating windows are kept within the span, where the view's outline
+    // doesn't cover them.
+    tiles.extend(floating.iter().map(|&((x, y, w, h), role)| {
+        let h = (h * scale).max(FLOATING_MIN.height).min(span_h);
+        CanvasTile {
+            x: x * scale + dx,
+            y: ((y - top) * scale).clamp(0.0, span_h - h),
+            w: (w * scale).max(FLOATING_MIN.width),
+            h,
+            inset_r: 0.0,
+            inset_b: 0.0,
+            // A floating window is a shape of its own: every corner is outer.
+            outer: [true; 4],
+            role,
+            tabs: Vec::new(),
+            shape: Shape::Floating,
+        }
     }));
 
-    let viewport = viewport.map(|(x, y, w, h)| {
-        (
-            (x - min_x) * scale,
-            (y - min_y) * scale,
-            w * scale,
-            h * scale,
-        )
-    });
+    let viewport = viewport.map(|(x, _, w, _)| (x * scale + dx, 0.0, w * scale, span_h));
 
-    // A floating window's halo reaches past it, so shift everything right
-    // and down as far as a halo would stick out over the top or left edge.
-    let (shift_x, shift_y) = tiles.iter().fold((0.0_f32, 0.0_f32), |(sx, sy), t| {
-        (sx.max(t.halo() - t.x), sy.max(t.halo() - t.y))
-    });
+    // Floating rings and the view's outline reach past their rects, so shift
+    // everything right and down as far as they stick out over the top or left
+    // edge.
+    let reach = VIEWPORT_STROKE_W;
+    let (shift_x, shift_y) = tiles
+        .iter()
+        .map(|t| (t.x, t.y, t.halo()))
+        .chain(viewport.map(|(x, y, _, _)| (x, y, reach)))
+        .fold((0.0_f32, 0.0_f32), |(sx, sy), (x, y, out)| {
+            (sx.max(out - x), sy.max(out - y))
+        });
     for t in &mut tiles {
         t.x += shift_x;
         t.y += shift_y;
     }
     let viewport = viewport.map(|(x, y, w, h)| (x + shift_x, y + shift_y, w, h));
 
-    // Canvas extent from what's actually drawn, halos included, since the
-    // MIN_TILE re-flow can exceed the scaled layout size.
-    let mut width = tiles
+    // Canvas extent from what's actually drawn, rings and outline included,
+    // since the MIN_TILE re-flow can exceed the scaled layout size.
+    let (width, height) = tiles
         .iter()
-        .map(|t| t.x + t.w + t.halo())
-        .fold(1.0_f32, f32::max);
-    let mut height = tiles
-        .iter()
-        .map(|t| t.y + t.h + t.halo())
-        .fold(1.0_f32, f32::max);
-    if let Some((vx, vy, vw, vh)) = viewport {
-        width = width.max(vx + vw);
-        height = height.max(vy + vh);
-    }
+        .map(|t| (t.x + t.w, t.y + t.h, t.halo()))
+        .chain(viewport.map(|(x, y, w, h)| (x + w, y + h, reach)))
+        .fold((1.0_f32, 1.0_f32), |(w, h), (r, b, out)| {
+            (w.max(r + out), h.max(b + out))
+        });
 
     Some(MinimapCanvas {
         tiles,
@@ -955,19 +999,22 @@ mod tests {
         let refs: Vec<&CompositorWindow> = windows.iter().collect();
         let canvas = build_canvas(&refs, Some((-16.0, 0.0, 80.0, 64.0))).unwrap();
 
-        // layout 80x64 -> scale 0.25; origin shifted by 16 * 0.25.
-        assert_eq!(canvas.tiles[0].x, 4.0);
+        // layout 80x64 -> scale 0.25; origin shifted by 16 * 0.25, and
+        // everything by the outline drawn around the view.
+        let s = VIEWPORT_STROKE_W;
+        assert_eq!(canvas.tiles[0].x, 4.0 + s);
         assert_eq!(canvas.tiles[0].w, 12.0);
-        assert_eq!(canvas.viewport, Some((0.0, 0.0, 20.0, 16.0)));
-        assert_eq!(canvas.width, 20.0);
-        assert_eq!(canvas.height, 16.0);
+        assert_eq!(canvas.viewport, Some((s, s, 20.0, 16.0)));
+        assert_eq!(canvas.width, 20.0 + 2.0 * s);
+        assert_eq!(canvas.height, 16.0 + 2.0 * s);
     }
 
     #[test]
     fn empty_workspace_still_shows_viewport() {
         let canvas = build_canvas(&[], Some((0.0, 0.0, 160.0, 32.0))).unwrap();
         assert!(canvas.tiles.is_empty());
-        assert_eq!(canvas.viewport, Some((0.0, 0.0, MAX_W, MAX_H)));
+        let s = VIEWPORT_STROKE_W;
+        assert_eq!(canvas.viewport, Some((s, s, MAX_W, MAX_H)));
     }
 
     #[test]
@@ -997,10 +1044,57 @@ mod tests {
         let canvas = build_canvas(&refs, None).unwrap();
 
         let (tile, float) = (&canvas.tiles[0], &canvas.tiles[1]);
-        assert_eq!((float.x, float.y), (FLOATING_STROKE_W, FLOATING_STROKE_W));
-        assert_eq!((tile.x, tile.y), (FLOATING_STROKE_W, FLOATING_STROKE_W));
-        assert_eq!(canvas.width, MAX_W + FLOATING_STROKE_W);
-        assert_eq!(canvas.height, MAX_H + FLOATING_STROKE_W);
+        assert_eq!((float.x, float.y), (FLOATING_GAP, FLOATING_GAP));
+        assert_eq!((tile.x, tile.y), (FLOATING_GAP, FLOATING_GAP));
+        assert_eq!(canvas.width, MAX_W + FLOATING_GAP);
+        assert_eq!(canvas.height, MAX_H + FLOATING_GAP);
+    }
+
+    #[test]
+    fn view_spans_its_columns_not_its_bars() {
+        // A 1152px-tall view whose columns start 64px down, below a bar and a
+        // gap, and end 64px above its bottom: the columns keep the full
+        // height and the view is drawn just around them.
+        let windows = [win(1, 0, 0, 512.0, 1024.0)];
+        let refs: Vec<&CompositorWindow> = windows.iter().collect();
+        let canvas = build_canvas(&refs, Some((0.0, -64.0, 1024.0, 1152.0))).unwrap();
+
+        let (tile, s) = (&canvas.tiles[0], VIEWPORT_STROKE_W);
+        assert_eq!((tile.y, tile.h), (s, MAX_H));
+        let (_, vy, _, vh) = canvas.viewport.unwrap();
+        assert_eq!((vy, vh), (s, MAX_H));
+        assert_eq!(canvas.height, MAX_H + 2.0 * s);
+    }
+
+    #[test]
+    fn floating_windows_stay_within_the_columns_height() {
+        // One floating window over the bar, one past the bottom of the
+        // columns: both are pulled inside the span the view outlines.
+        let mut above = win(2, 0, 0, 200.0, 200.0);
+        above.is_floating = true;
+        above.floating_pos = Some((100.0, -50.0));
+        let mut below = win(3, 0, 0, 200.0, 200.0);
+        below.is_floating = true;
+        below.floating_pos = Some((100.0, 1000.0));
+        let windows = [win(1, 0, 0, 512.0, 1024.0), above, below];
+        let refs: Vec<&CompositorWindow> = windows.iter().collect();
+        let canvas = build_canvas(&refs, Some((0.0, -64.0, 1024.0, 1152.0))).unwrap();
+
+        let (tile, above, below) = (&canvas.tiles[0], &canvas.tiles[1], &canvas.tiles[2]);
+        assert_eq!(above.y, tile.y);
+        assert_eq!(below.y + below.h, tile.y + tile.h);
+    }
+
+    #[test]
+    fn tiny_floating_windows_keep_a_minimum_size() {
+        let mut popup = win(2, 0, 0, 10.0, 10.0);
+        popup.is_floating = true;
+        popup.floating_pos = Some((100.0, 100.0));
+        let windows = [win(1, 0, 0, 512.0, 1024.0), popup];
+        let refs: Vec<&CompositorWindow> = windows.iter().collect();
+        let canvas = build_canvas(&refs, None).unwrap();
+        let popup = &canvas.tiles[1];
+        assert_eq!(Size::new(popup.w, popup.h), FLOATING_MIN);
     }
 
     fn tab(id: u64, col: u32, row: u32, idx: u32, w: f32, h: f32) -> CompositorWindow {
