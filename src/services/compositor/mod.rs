@@ -18,7 +18,9 @@ use crate::services::{ReadOnlyService, Service, ServiceEvent};
 use iced::futures::SinkExt;
 use iced::{Subscription, Task, stream::channel};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::{any::TypeId, ops::Deref, sync::OnceLock};
+use std::time::{Duration, Instant};
+use std::{any::TypeId, ops::Deref, sync::Mutex, sync::OnceLock};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 use tokio::sync::{OnceCell, broadcast};
 
 const BROADCAST_CAPACITY: usize = 64;
@@ -29,6 +31,64 @@ static BROADCASTER: OnceCell<broadcast::Sender<ServiceEvent<CompositorService>>>
 static BACKEND: OnceLock<Option<CompositorChoice>> = OnceLock::new();
 
 static COLLECT_WINDOW_CLASSES: AtomicBool = AtomicBool::new(false);
+
+/// Latest state forwarded to subscribers, replayed to late/lagged ones.
+static LATEST_STATE: OnceLock<Mutex<Option<Box<CompositorState>>>> = OnceLock::new();
+
+/// Peer-controlled lines (Niri/Mango event streams) above this are refused.
+pub(crate) const MAX_LINE_LEN: usize = 16 * 1024 * 1024;
+
+fn lock_latest_state() -> std::sync::MutexGuard<'static, Option<Box<CompositorState>>> {
+    LATEST_STATE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn cache_latest_state(event: &ServiceEvent<CompositorService>) {
+    if let ServiceEvent::Update(CompositorEvent::StateChanged(state)) = event {
+        *lock_latest_state() = Some(state.clone());
+    }
+}
+
+fn cached_latest_state() -> Option<Box<CompositorState>> {
+    lock_latest_state().clone()
+}
+
+/// Read one `\n`-terminated line, erroring instead of growing `line`
+/// without bound on a line longer than [`MAX_LINE_LEN`].
+pub(crate) async fn read_line_capped<R>(reader: &mut R, line: &mut String) -> std::io::Result<usize>
+where
+    R: AsyncBufRead + Unpin,
+{
+    let mut bytes = Vec::new();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            break;
+        }
+        let newline = available.iter().position(|&b| b == b'\n');
+        let take = newline.map_or(available.len(), |i| i + 1);
+        if bytes.len() + take > MAX_LINE_LEN {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("line exceeds {MAX_LINE_LEN} bytes"),
+            ));
+        }
+        bytes.extend_from_slice(&available[..take]);
+        let done = newline.is_some();
+        reader.consume(take);
+        if done {
+            break;
+        }
+    }
+    let read = bytes.len();
+    line.push_str(
+        &String::from_utf8(bytes)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?,
+    );
+    Ok(read)
+}
 
 pub fn set_collect_window_classes(enabled: bool) {
     COLLECT_WINDOW_CLASSES.store(enabled, Ordering::Relaxed);
@@ -61,17 +121,56 @@ async fn broadcaster_event_loop(tx: broadcast::Sender<ServiceEvent<CompositorSer
 
     log::info!("Starting compositor event loop with {:?} backend", backend);
 
-    let result = match backend {
-        CompositorChoice::Hyprland => hyprland::run_listener(&tx).await,
-        CompositorChoice::Niri => niri::run_listener(&tx).await,
-        CompositorChoice::Mango => mangowc::run_listener(&tx).await,
-        CompositorChoice::Wayfire => wayfire::run_listener(&tx).await,
-        CompositorChoice::Generic => generic::run_listener(&tx).await,
-    };
+    // The sender in `BROADCASTER` is never dropped, so a backend that exits
+    // (EOF/error) must be restarted here or subscribers hear nothing ever again.
+    let mut backoff = Duration::from_secs(1);
+    loop {
+        // Forward through a private channel so the latest state can be
+        // cached in one place, whatever backend produced it.
+        let (inner_tx, mut inner_rx) = broadcast::channel(BROADCAST_CAPACITY);
+        let forwarder_tx = tx.clone();
+        let forwarder = tokio::spawn(async move {
+            loop {
+                match inner_rx.recv().await {
+                    Ok(event) => {
+                        cache_latest_state(&event);
+                        let _ = forwarder_tx.send(event);
+                    }
+                    Err(broadcast::error::RecvError::Lagged(n)) => {
+                        log::warn!("Compositor forwarder lagged by {n} messages");
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
 
-    if let Err(e) = result {
-        log::error!("Compositor event loop failed: {}", e);
-        let _ = tx.send(ServiceEvent::Error(e.to_string()));
+        let started = Instant::now();
+        let result = match backend {
+            CompositorChoice::Hyprland => hyprland::run_listener(&inner_tx).await,
+            CompositorChoice::Niri => niri::run_listener(&inner_tx).await,
+            CompositorChoice::Mango => mangowc::run_listener(&inner_tx).await,
+            CompositorChoice::Wayfire => wayfire::run_listener(&inner_tx).await,
+            CompositorChoice::Generic => generic::run_listener(&inner_tx).await,
+        };
+        drop(inner_tx);
+        let _ = forwarder.await;
+
+        match &result {
+            Ok(()) => {
+                log::warn!("Compositor listener with {backend:?} backend ended; restarting it");
+            }
+            Err(e) => {
+                log::error!("Compositor event loop failed: {e}; restarting it");
+                let _ = tx.send(ServiceEvent::Error(e.to_string()));
+            }
+        }
+
+        if started.elapsed() >= Duration::from_secs(30) {
+            backoff = Duration::from_secs(1);
+        }
+        log::info!("Restarting compositor listener in {backoff:?}");
+        tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(Duration::from_secs(5));
     }
 }
 
@@ -135,6 +234,18 @@ impl ReadOnlyService for CompositorService {
                     }
                 }
 
+                // Replay the latest known state: events are broadcast live
+                // and a late subscriber would otherwise start from empty.
+                if let Some(state) = cached_latest_state()
+                    && output
+                        .send(ServiceEvent::Update(CompositorEvent::StateChanged(state)))
+                        .await
+                        .is_err()
+                {
+                    log::debug!("Compositor subscriber disconnected before receiving state");
+                    return;
+                }
+
                 loop {
                     match rx.recv().await {
                         Ok(event) => {
@@ -144,7 +255,18 @@ impl ReadOnlyService for CompositorService {
                             }
                         }
                         Err(broadcast::error::RecvError::Lagged(n)) => {
-                            log::warn!("Compositor subscriber lagged by {} messages", n);
+                            log::warn!("Compositor subscriber lagged by {n} messages");
+                            if let Some(state) = cached_latest_state()
+                                && output
+                                    .send(ServiceEvent::Update(CompositorEvent::StateChanged(
+                                        state,
+                                    )))
+                                    .await
+                                    .is_err()
+                            {
+                                log::debug!("Compositor subscriber disconnected");
+                                break;
+                            }
                         }
                         Err(broadcast::error::RecvError::Closed) => {
                             log::error!("Compositor broadcaster closed unexpectedly");
