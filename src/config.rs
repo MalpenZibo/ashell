@@ -117,6 +117,11 @@ impl Config {
             .validate("appearance.bar.padding");
         self.appearance.bar.border.validate("appearance.bar.border");
         self.appearance.modules.validate(&self.custom_modules);
+        let backdrop = &mut self.appearance.menu.backdrop;
+        if !backdrop.is_finite() || *backdrop < 0.0 || *backdrop > 1.0 {
+            warn!("appearance.menu.backdrop ({backdrop}) is outside 0.0..=1.0, clamping it");
+            *backdrop = if *backdrop > 1.0 { 1.0 } else { 0.0 };
+        }
         self.system_info.validate();
         self.tempo.validate();
         self.settings.validate();
@@ -1790,6 +1795,10 @@ where
 {
     let v = f64::deserialize(deserializer)?;
 
+    if !v.is_finite() {
+        return Err(serde::de::Error::custom("Scale factor must be finite"));
+    }
+
     if v <= 0.0 {
         return Err(serde::de::Error::custom(
             "Scale factor must be greater than 0.0",
@@ -1806,6 +1815,10 @@ where
 }
 
 fn check_opacity(v: f64) -> Result<f32, &'static str> {
+    if !v.is_finite() {
+        return Err("Opacity must be finite");
+    }
+
     if v < 0.0 {
         return Err("Opacity cannot be negative");
     }
@@ -2232,17 +2245,27 @@ pub fn get_config(path: Option<&PathBuf>) -> Result<(Config, PathBuf), Box<dyn E
         }
     } else {
         // DEFAULT_CONFIG_FILE_PATH has a parent and shellexpand never strips components.
-        let parent = expanded
-            .parent()
-            .expect("Failed to get default config parent directory");
+        let parent = expanded.parent().ok_or_else(|| {
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Failed to get default config parent directory",
+            )) as Box<dyn Error + Send>
+        })?;
 
         if !parent.exists() {
             std::fs::create_dir_all(parent)
-                .expect("Failed to create default config parent directory");
+                .map_err(|err| Box::new(err) as Box<dyn Error + Send>)?;
         }
     }
 
-    Ok((read_config(&expanded).unwrap_or_default(), expanded))
+    // No default-path file yet is a first run, not an error; an explicit path
+    // or an existing file must parse, so a broken config fails loudly (main
+    // exits on Err) instead of silently running the defaults.
+    if !explicit && !expanded.exists() {
+        return Ok((Config::default(), expanded));
+    }
+
+    Ok((read_config(&expanded)?, expanded))
 }
 
 fn expand_path(path: PathBuf) -> Result<PathBuf, Box<dyn Error + Send>> {
@@ -2359,6 +2382,9 @@ pub fn subscription(path: &Path) -> Subscription<Message> {
 
                             match file_event {
                                 Some(Event::Changed) => {
+                                    // Writers often flush in several chunks; wait
+                                    // briefly so we don't read a half-written file.
+                                    sleep(Duration::from_millis(150)).await;
                                     info!("Reload config file");
 
                                     let path_clone = path.clone();
@@ -2684,5 +2710,68 @@ mod tests {
         assert!(parse_config("position = \"unterminated").is_err());
         assert!(parse_config("[bar").is_err());
         assert!(parse_config("position = 5").is_err());
+    }
+
+    #[test]
+    fn rejects_non_finite_scale_factor_and_opacity() {
+        for toml in [
+            "[appearance]\nscale_factor = nan",
+            "[appearance]\nscale_factor = inf",
+            "[appearance]\nopacity = nan",
+            "[appearance]\nopacity = inf",
+            "[appearance.opacity]\ndefault = nan",
+        ] {
+            assert!(parse_config(toml).is_err(), "{toml}");
+        }
+    }
+
+    #[test]
+    fn backdrop_is_clamped_into_range() {
+        let backdrop = |toml: &str| parse(toml).unwrap().appearance.menu.backdrop;
+        assert_eq!(backdrop("[appearance.menu]\nbackdrop = 2"), 1.0);
+        assert_eq!(backdrop("[appearance.menu]\nbackdrop = -1"), 0.0);
+        assert_eq!(backdrop("[appearance.menu]\nbackdrop = nan"), 0.0);
+        assert_eq!(backdrop("[appearance.menu]\nbackdrop = 0.3"), 0.3);
+    }
+
+    fn temp_config(name: &str, content: Option<&str>) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("ashell-config-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        if let Some(content) = content {
+            std::fs::write(&path, content).unwrap();
+        }
+        path
+    }
+
+    fn cleanup(path: &Path) {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn explicit_missing_config_is_an_error() {
+        let path = temp_config("missing", None);
+        assert!(get_config(Some(&path)).is_err());
+        cleanup(&path);
+    }
+
+    #[test]
+    fn explicit_invalid_config_is_an_error() {
+        let path = temp_config("invalid", Some("position = 5\n"));
+        assert!(get_config(Some(&path)).is_err());
+        cleanup(&path);
+    }
+
+    #[test]
+    fn explicit_valid_config_is_loaded() {
+        let path = temp_config("valid", Some("language = \"xx-test\"\n"));
+        let (config, resolved) = get_config(Some(&path)).unwrap();
+        assert_eq!(resolved, path);
+        assert_eq!(config.language.as_deref(), Some("xx-test"));
+        cleanup(&path);
     }
 }

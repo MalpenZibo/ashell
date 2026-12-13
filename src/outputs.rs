@@ -195,8 +195,8 @@ impl Outputs {
         let (top, _, bottom, _) = layout.margin.into();
         Self::get_height(layout, scale_factor) as i32
             + match position {
-                Position::Top => bottom,
-                Position::Bottom => top,
+                Position::Top => top,
+                Position::Bottom => bottom,
             }
     }
 
@@ -943,22 +943,25 @@ impl Outputs {
         let y = match position {
             config::ToastPosition::TopLeft
             | config::ToastPosition::TopRight
-            | config::ToastPosition::TopCenter => 0,
+            | config::ToastPosition::TopCenter => Some(0),
             config::ToastPosition::BottomLeft
             | config::ToastPosition::BottomRight
             | config::ToastPosition::BottomCenter => self
                 .toast_usable_height(toast.output)
-                .map_or(0, |h| (h as i32) - content_h),
+                .map(|h| (h as i32) - content_h),
         };
-        set_input_region(
-            toast.id,
-            Some(vec![InputRegionRect {
+        // Unknown output height: stay click-through until the output is known
+        // (`surface_entered_output` replays this region then), not y=0.
+        let region = match y {
+            Some(y) => vec![InputRegionRect {
                 x,
                 y,
                 width: content_w,
                 height: content_h,
-            }]),
-        )
+            }],
+            None => vec![],
+        };
+        set_input_region(toast.id, Some(region))
     }
 
     /// Output height minus the bar's exclusive zone, which the toast surface
@@ -1053,5 +1056,36 @@ impl Outputs {
 
     pub fn hide_osd_layer<Message: 'static>(&mut self) -> Task<Message> {
         OverlaySurface::hide(&mut self.osd)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{BarMargin, BarPadding, BarSurface, MarginSize};
+
+    #[test]
+    fn exclusive_zone_uses_the_anchored_edge_margin() {
+        let px = |v| MarginSize::Pixels(v);
+        let zero = MarginSize::Pixels(0.0);
+        let layout = BarLayout {
+            surface: BarSurface::default(),
+            margin: BarMargin {
+                top: px(10.0),
+                right: zero,
+                bottom: px(30.0),
+                left: zero,
+            },
+            padding: BarPadding {
+                top: zero,
+                right: zero,
+                bottom: zero,
+                left: zero,
+            },
+            content_height: 26.0,
+        };
+        // Height 26 + the margin on the anchored edge (top resp. bottom).
+        assert_eq!(Outputs::exclusive_zone(layout, Position::Top, 1.0), 36);
+        assert_eq!(Outputs::exclusive_zone(layout, Position::Bottom, 1.0), 56);
     }
 }
