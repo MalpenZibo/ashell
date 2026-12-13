@@ -1,12 +1,8 @@
 use super::{ReadOnlyService, Service, ServiceEvent};
 use ashell_services::bluetooth::{Bluetooth, BluetoothData};
-use iced::{
-    Subscription, Task,
-    futures::{SinkExt, StreamExt},
-    stream::channel,
-};
-use log::{error, info, warn};
-use std::{any::TypeId, ops::Deref, pin::pin};
+use iced::{Subscription, Task, futures::StreamExt, stream::channel};
+use log::{info, warn};
+use std::{any::TypeId, ops::Deref};
 
 pub use ashell_services::bluetooth::{BluetoothCommand, BluetoothDevice, BluetoothState};
 
@@ -34,27 +30,30 @@ impl ReadOnlyService for BluetoothService {
 
     fn subscribe() -> Subscription<ServiceEvent<Self>> {
         Subscription::run_with(TypeId::of::<Self>(), |_| {
-            channel(100, async |mut output| {
-                let handle = match Bluetooth::connect().await {
-                    Ok(handle) => handle,
-                    Err(err) => {
-                        error!("Failed to connect to system bus: {err}");
-                        return;
-                    }
-                };
-
-                let mut updates = pin!(handle.updates());
-                let Some(data) = updates.next().await else {
-                    return;
-                };
-                info!("Bluetooth service initialized");
-                let _ = output
-                    .send(ServiceEvent::Init(BluetoothService { handle, data }))
-                    .await;
-
-                while let Some(data) = updates.next().await {
-                    let _ = output.send(ServiceEvent::Update(data)).await;
-                }
+            channel(100, async |output| {
+                super::pump_service(
+                    "Bluetooth service",
+                    output,
+                    Bluetooth::connect,
+                    |handle: &Bluetooth| handle.updates().boxed(),
+                    |handle: &Bluetooth| {
+                        let handle = handle.clone();
+                        let mut initialized = false;
+                        move |data: BluetoothData| {
+                            if initialized {
+                                Some(ServiceEvent::Update(data))
+                            } else {
+                                initialized = true;
+                                info!("Bluetooth service initialized");
+                                Some(ServiceEvent::Init(BluetoothService {
+                                    handle: handle.clone(),
+                                    data,
+                                }))
+                            }
+                        }
+                    },
+                )
+                .await;
             })
         })
     }

@@ -1,13 +1,9 @@
 use super::{ReadOnlyService, Service, ServiceEvent};
 use crate::components::icons::StaticIcon;
 use ashell_services::airplane::Airplane;
-use iced::{
-    Subscription, Task,
-    futures::{SinkExt, StreamExt},
-    stream::channel,
-};
-use log::{error, warn};
-use std::{any::TypeId, ops::Deref, pin::pin};
+use iced::{Subscription, Task, futures::StreamExt, stream::channel};
+use log::warn;
+use std::{any::TypeId, ops::Deref};
 
 pub use ashell_services::airplane::{AirplaneCommand, AirplaneData};
 
@@ -35,26 +31,29 @@ impl ReadOnlyService for AirplaneService {
 
     fn subscribe() -> Subscription<ServiceEvent<Self>> {
         Subscription::run_with(TypeId::of::<Self>(), |_| {
-            channel(100, async |mut output| {
-                let handle = match Airplane::connect().await {
-                    Ok(handle) => handle,
-                    Err(err) => {
-                        error!("Failed to start the airplane mode service: {err}");
-                        return;
-                    }
-                };
-
-                let mut updates = pin!(handle.updates());
-                let Some(data) = updates.next().await else {
-                    return;
-                };
-                let _ = output
-                    .send(ServiceEvent::Init(AirplaneService { handle, data }))
-                    .await;
-
-                while let Some(data) = updates.next().await {
-                    let _ = output.send(ServiceEvent::Update(data)).await;
-                }
+            channel(100, async |output| {
+                super::pump_service(
+                    "airplane mode service",
+                    output,
+                    Airplane::connect,
+                    |handle: &Airplane| handle.updates().boxed(),
+                    |handle: &Airplane| {
+                        let handle = handle.clone();
+                        let mut initialized = false;
+                        move |data: AirplaneData| {
+                            if initialized {
+                                Some(ServiceEvent::Update(data))
+                            } else {
+                                initialized = true;
+                                Some(ServiceEvent::Init(AirplaneService {
+                                    handle: handle.clone(),
+                                    data,
+                                }))
+                            }
+                        }
+                    },
+                )
+                .await;
             })
         })
     }

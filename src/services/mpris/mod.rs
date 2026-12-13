@@ -190,6 +190,11 @@ const PLAYERCTLD_SERVICE: &str = "org.mpris.MediaPlayer2.playerctld";
 // tab that plays the media) before the compositor is asked for its windows.
 const RAISE_SETTLE_DELAY: Duration = Duration::from_millis(150);
 const RETRY_DELAY: Duration = Duration::from_secs(5);
+/// A cover fetch (connect included) gets this long before it is given up on
+/// as failed, instead of pinning its `in_flight` entry forever.
+const COVER_TIMEOUT: Duration = Duration::from_secs(5);
+/// Largest cover art accepted, in bytes.
+const MAX_COVER_BYTES: u64 = 2 * 1024 * 1024;
 
 type CoverDownloadFuture = BoxFuture<'static, Result<(String, anyhow::Result<Bytes>), Aborted>>;
 
@@ -538,17 +543,50 @@ impl MprisPlayerService {
     }
 
     async fn fetch_cover(url: &str) -> anyhow::Result<Bytes> {
+        match tokio::time::timeout(COVER_TIMEOUT, Self::fetch_cover_inner(url)).await {
+            Ok(result) => result,
+            Err(_) => anyhow::bail!("Timed out fetching cover art from {url}"),
+        }
+    }
+
+    async fn fetch_cover_inner(url: &str) -> anyhow::Result<Bytes> {
         let url = Url::parse(url)?;
         match url.scheme() {
             "http" | "https" => {
-                let response = reqwest::get(url).await?;
-                Ok(response.bytes().await?)
+                // `chunk()` rather than `bytes_stream()`: the latter needs
+                // reqwest's `stream` feature, which this crate doesn't enable.
+                let mut response = reqwest::get(url.clone()).await?;
+                let mut bytes = Vec::new();
+                while let Some(chunk) = response.chunk().await? {
+                    if bytes.len() + chunk.len() > MAX_COVER_BYTES as usize {
+                        anyhow::bail!(
+                            "Cover art from {url} exceeds the {MAX_COVER_BYTES}-byte limit"
+                        );
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                Ok(bytes.into())
             }
             "file" => {
                 let path = url
                     .to_file_path()
                     .map_err(|_| anyhow::anyhow!("Invalid file URL {url}"))?;
-                Ok(tokio::fs::read(path).await?.into())
+                // Reject oversized files by metadata first, then cap the
+                // read in case the file grows between the two.
+                if tokio::fs::metadata(&path).await?.len() > MAX_COVER_BYTES {
+                    anyhow::bail!("Cover art from {url} exceeds the {MAX_COVER_BYTES}-byte limit");
+                }
+                use tokio::io::AsyncReadExt;
+                let mut bytes = Vec::new();
+                tokio::fs::File::open(&path)
+                    .await?
+                    .take(MAX_COVER_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .await?;
+                if bytes.len() as u64 > MAX_COVER_BYTES {
+                    anyhow::bail!("Cover art from {url} exceeds the {MAX_COVER_BYTES}-byte limit");
+                }
+                Ok(bytes.into())
             }
             _ => anyhow::bail!("Unsupported URL scheme: {}", url.scheme()),
         }
