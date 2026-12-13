@@ -193,7 +193,8 @@ impl UPower {
                     Ok(owner) => owner.boxed(),
                     Err(err) => {
                         error!("Failed to watch for upower on the system bus: {err}");
-                        return;
+                        tokio::time::sleep(RETRY_DELAY).await;
+                        continue;
                     }
                 };
 
@@ -255,7 +256,11 @@ impl UPower {
                                 return;
                             }
                         }
-                        Err(err) => warn!("Failed to read upower data: {err}"),
+                        Err(err) => {
+                            warn!("Failed to read upower data: {err}");
+                            tokio::time::sleep(RETRY_DELAY).await;
+                            stale = true;
+                        }
                     }
                 }
             }
@@ -418,14 +423,14 @@ impl UPower {
                         warn!("Failed to read device's time_to_full for device '{path}'");
                         continue;
                     };
-                    BatteryStatus::Charging(Duration::from_secs(time_to_full as u64))
+                    BatteryStatus::Charging(battery_duration(time_to_full))
                 }
                 2 => {
                     let Ok(time_to_empty) = device.time_to_empty().await else {
                         warn!("Failed to read device's time_to_empty for device '{path}'");
                         continue;
                     };
-                    BatteryStatus::Discharging(Duration::from_secs(time_to_empty as u64))
+                    BatteryStatus::Discharging(battery_duration(time_to_empty))
                 }
                 4 => BatteryStatus::Full,
                 5 | 6 => BatteryStatus::NotCharging,
@@ -618,14 +623,16 @@ fn battery_status_from_system_state(state: DeviceState) -> BatteryStatus {
     }
 }
 
+/// UPower reports times as signed seconds (0 when unknown); a negative value
+/// from a buggy driver means unknown, not an astronomical duration.
+fn battery_duration(secs: i64) -> Duration {
+    Duration::from_secs(secs.try_into().unwrap_or_default())
+}
+
 fn battery_status_from_timed_system_state(state: DeviceState, time: i64) -> BatteryStatus {
     match state {
-        DeviceState::Charging => {
-            BatteryStatus::Charging(Duration::from_secs(time.try_into().unwrap_or_default()))
-        }
-        DeviceState::Discharging => {
-            BatteryStatus::Discharging(Duration::from_secs(time.try_into().unwrap_or_default()))
-        }
+        DeviceState::Charging => BatteryStatus::Charging(battery_duration(time)),
+        DeviceState::Discharging => BatteryStatus::Discharging(battery_duration(time)),
         _ => battery_status_from_system_state(state),
     }
 }
@@ -633,7 +640,7 @@ fn battery_status_from_timed_system_state(state: DeviceState, time: i64) -> Batt
 #[cfg(test)]
 mod tests {
     use super::{
-        BatteryStatus, DeviceState, battery_status_from_system_state,
+        BatteryStatus, DeviceState, battery_duration, battery_status_from_system_state,
         battery_status_from_timed_system_state,
     };
     use std::time::Duration;
@@ -664,6 +671,13 @@ mod tests {
             battery_status_from_system_state(DeviceState::Empty),
             BatteryStatus::Unknown
         );
+    }
+
+    #[test]
+    fn negative_battery_times_mean_unknown() {
+        assert_eq!(battery_duration(-1), Duration::ZERO);
+        assert_eq!(battery_duration(0), Duration::ZERO);
+        assert_eq!(battery_duration(120), Duration::from_secs(120));
     }
 
     #[test]

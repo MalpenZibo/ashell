@@ -64,6 +64,19 @@ impl Passphrases {
     }
 }
 
+/// Removes a stored passphrase when the join it was stored for drops out
+/// (e.g. the command future is cancelled) before iwd asked for it.
+struct ForgetPassphrase {
+    passphrases: Passphrases,
+    path: OwnedObjectPath,
+}
+
+impl Drop for ForgetPassphrase {
+    fn drop(&mut self) {
+        self.passphrases.lock().remove(&self.path);
+    }
+}
+
 /// Map IWD SignalLevelAgent discrete level (bucket index) to UI percentage.
 /// Levels correspond to NM's bar ranges: >80% (5 bars), >55% (4 bars), >30% (3 bars), >5% (2 bars), ≤5% (1 bar)
 /// Note: Wifi0 is only used for no signal (disconnected), not signal levels.
@@ -322,6 +335,10 @@ impl NetworkBackend for IwdDbus<'_> {
             warn!("Temporary connections are unsupported on the IWD backend, connecting normally");
         }
 
+        let _forget = password.as_ref().map(|_| ForgetPassphrase {
+            passphrases: self.passphrases.clone(),
+            path: ap.path.clone(),
+        });
         if let Some(password) = password {
             self.passphrases.lock().insert(ap.path.clone(), password);
         }

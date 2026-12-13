@@ -336,6 +336,22 @@ async fn create_pipewire_listener() -> anyhow::Result<UnboundedReceiver<PrivacyE
             })
             .register();
 
+        // The thread owns the loop (Rc-based, !Send), so shutdown can't come
+        // from the async side: poll the receiver from inside the loop instead.
+        // `is_closed` holds once every receiver is gone.
+        let shutdown = {
+            let tx = tx.clone();
+            let weak = mainloop.downgrade();
+            mainloop.loop_().add_timer(move |_| {
+                if tx.is_closed()
+                    && let Some(mainloop) = weak.upgrade()
+                {
+                    mainloop.quit();
+                }
+            })
+        };
+        let _ = shutdown.update_timer(Some(Duration::from_secs(1)), Some(Duration::from_secs(1)));
+
         if boot_tx.send(Ok(())).is_err() {
             return;
         }

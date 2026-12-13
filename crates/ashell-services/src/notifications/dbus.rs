@@ -148,17 +148,20 @@ impl Store {
         self.notifications.len() != len
     }
 
-    /// Drops the oldest notifications over the limit. Critical ones stay until
-    /// the user acknowledges them, as the specification asks.
+    /// Drops the oldest notifications over the limit, keeping critical ones
+    /// while any other can go. A store of only critical ones is still bounded:
+    /// the oldest critical goes next.
     fn evict(&mut self) -> Vec<u32> {
         let mut evicted = Vec::new();
-        while self.notifications.len() > self.config.history_limit
-            && let Some(pos) = self
+        while self.notifications.len() > self.config.history_limit {
+            let pos = self
                 .notifications
                 .iter()
                 .rposition(|n| n.urgency != Urgency::Critical)
-            && let Some(notification) = self.notifications.remove(pos)
-        {
+                .unwrap_or(self.notifications.len() - 1);
+            let Some(notification) = self.notifications.remove(pos) else {
+                break;
+            };
             evicted.push(notification.id);
         }
         evicted
@@ -499,6 +502,16 @@ mod tests {
 
         assert_eq!(evicted, [2]);
         assert_eq!(ids(&store), [3, 1]);
+    }
+
+    #[test]
+    fn a_store_of_only_critical_notifications_is_still_bounded() {
+        let mut store = Store::new(limit(1));
+        store.insert(stored(1, Urgency::Critical));
+        let evicted = store.insert(stored(2, Urgency::Critical));
+
+        assert_eq!(evicted, [1]);
+        assert_eq!(ids(&store), [2]);
     }
 
     #[test]

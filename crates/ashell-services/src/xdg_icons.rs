@@ -121,32 +121,28 @@ pub fn get_icon_from_name(icon_name: &str) -> Option<IconFile> {
         return None;
     }
 
-    let cache = match ICON_CACHE.read() {
-        Ok(c) => c,
-        Err(_) => {
-            return lookup_icon(icon_name);
+    {
+        let cache = match ICON_CACHE.read() {
+            Ok(c) => c,
+            Err(_) => return lookup_icon(icon_name),
+        };
+        if let Some(cached) = cache.get(icon_name) {
+            return cached.clone();
         }
-    };
-
-    if let Some(cached) = cache.get(icon_name) {
-        return cached.clone();
-    }
-    drop(cache); // Release read lock before write
-
-    let mut cache = match ICON_CACHE.write() {
-        Ok(c) => c,
-        Err(_) => {
-            return lookup_icon(icon_name);
-        }
-    };
-
-    // Double-check after acquiring write lock (another thread may have populated it)
-    if let Some(cached) = cache.get(icon_name) {
-        return cached.clone();
     }
 
+    // Look up without the lock: a miss scans every system icon name.
     let result = lookup_icon(icon_name);
-    cache.insert(icon_name.to_string(), result.clone());
+
+    // Cache hits only, bounded: a miss may resolve once its icon is installed.
+    if result.is_some()
+        && let Ok(mut cache) = ICON_CACHE.write()
+    {
+        if cache.len() >= 1024 {
+            cache.clear();
+        }
+        cache.insert(icon_name.to_string(), result.clone());
+    }
     result
 }
 

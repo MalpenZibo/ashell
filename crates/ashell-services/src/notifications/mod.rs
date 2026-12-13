@@ -75,6 +75,12 @@ impl HintImageData {
         };
         let width = usize::try_from(self.width).ok()?;
         let height = usize::try_from(self.height).ok()?;
+        // Icons are small; cap the retained RGBA so a sender can't make the
+        // daemon hold an arbitrarily large image per notification.
+        const MAX_PIXELS: usize = 4_194_304;
+        if width.checked_mul(height)? > MAX_PIXELS {
+            return None;
+        }
         let rowstride = usize::try_from(self.rowstride).ok()?;
         let row_len = width.checked_mul(channels)?;
         if self.bits_per_sample != 8 || width == 0 || height == 0 || rowstride < row_len {
@@ -298,6 +304,14 @@ mod tests {
         bytes.extend(8..16);
         let rgba = hint(2, 2, 12, 4, bytes).to_rgba().unwrap();
         assert_eq!(rgba, (0..16).collect::<Vec<u8>>());
+    }
+
+    #[test]
+    fn rejects_oversized_images() {
+        // 2049x2049 RGBA is just over the pixel cap, with all its bytes present.
+        let pixels = 2049 * 2049;
+        let bytes = vec![0u8; pixels * 4];
+        assert!(hint(2049, 2049, 2049 * 4, 4, bytes).to_rgba().is_none());
     }
 
     #[test]
