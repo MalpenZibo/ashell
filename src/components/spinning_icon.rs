@@ -2,11 +2,14 @@ use iced::{
     Length, Radians, Rectangle, Size, Vector,
     core::{
         Clipboard, Layout, Shell, Widget, event, layout, mouse, overlay, renderer,
-        widget::{Operation, Tree},
+        widget::{Operation, Tree, tree},
     },
     widget::canvas::{self, Frame, Path},
 };
-use std::{f32::consts::PI, time::Instant};
+use std::{
+    f32::consts::PI,
+    time::{Duration, Instant},
+};
 
 type Element<'a, Message, Theme, Renderer> = iced::core::Element<'a, Message, Theme, Renderer>;
 
@@ -22,6 +25,20 @@ const DOTS: &[(f32, f32, f32)] = &[
     (1.5, 12.0, 2.1),
     (4.8, 4.8, 2.3),
 ];
+
+const REDRAW_INTERVAL: Duration = Duration::from_millis(16);
+
+#[derive(Default)]
+struct RedrawState {
+    last: Option<Instant>,
+}
+
+fn redraw_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|last| {
+        now.checked_duration_since(last)
+            .is_some_and(|elapsed| elapsed >= REDRAW_INTERVAL)
+    })
+}
 
 struct SpinnerState {
     start: Instant,
@@ -91,6 +108,14 @@ where
     Theme: 'a,
     Renderer: iced::core::Renderer + 'a,
 {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<RedrawState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(RedrawState::default())
+    }
+
     fn children(&self) -> Vec<Tree> {
         vec![Tree::new(&self.content)]
     }
@@ -137,7 +162,12 @@ where
         );
 
         if let event::Event::Window(iced::core::window::Event::RedrawRequested(_)) = event {
-            shell.request_redraw();
+            let state = tree.state.downcast_mut::<RedrawState>();
+            let now = Instant::now();
+            if redraw_due(state.last, now) {
+                state.last = Some(now);
+                shell.request_redraw();
+            }
         }
     }
 
@@ -246,4 +276,23 @@ pub fn spinning_icon<Message: 'static>(
         content: canvas_widget.into(),
     }
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{REDRAW_INTERVAL, redraw_due};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn redraw_is_throttled_to_one_per_interval() {
+        let last = Instant::now();
+        assert!(redraw_due(None, last));
+        assert!(!redraw_due(Some(last), last));
+        assert!(!redraw_due(
+            Some(last),
+            last + REDRAW_INTERVAL - Duration::from_millis(1)
+        ));
+        assert!(redraw_due(Some(last), last + REDRAW_INTERVAL));
+        assert!(redraw_due(Some(last), last + Duration::from_secs(1)));
+    }
 }

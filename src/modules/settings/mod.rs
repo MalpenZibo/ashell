@@ -43,7 +43,10 @@ pub(crate) mod network;
 mod power;
 
 type TooltipConfig = (fn(ButtonUIRef, SurfaceId) -> Message, MenuType);
-type QuickSettingEntry<'a> = (Element<'a, Message>, Option<(bool, Element<'a, Message>)>);
+type QuickSettingEntry<'a> = (
+    Element<'a, Message>,
+    Option<(bool, Element<'a, Message>, u64)>,
+);
 
 pub struct Settings {
     lock_cmd: Option<String>,
@@ -488,10 +491,14 @@ impl Settings {
                     self.toggle_submenu_to(SubMenu::Sources);
                     Action::None
                 }
-                audio::Action::CloseSubMenu => {
-                    if self.sub_menu == Some(SubMenu::Sinks)
-                        || self.sub_menu == Some(SubMenu::Sources)
-                    {
+                audio::Action::CloseSinksSubMenu => {
+                    if self.sub_menu == Some(SubMenu::Sinks) {
+                        self.close_submenu();
+                    }
+                    Action::None
+                }
+                audio::Action::CloseSourcesSubMenu => {
+                    if self.sub_menu == Some(SubMenu::Sources) {
                         self.close_submenu();
                     }
                     Action::None
@@ -923,7 +930,9 @@ impl Settings {
                 .map(|(button, submenu)| {
                     (
                         button.map(Message::Network),
-                        submenu.map(|(expanded, e)| (expanded, e.map(Message::Network))),
+                        submenu.map(|(expanded, e)| {
+                            (expanded, e.map(Message::Network), SubMenu::Wifi as u64)
+                        }),
                     )
                 });
             let quick_settings = quick_settings_section(
@@ -933,7 +942,13 @@ impl Settings {
                         |(button, submenu)| {
                             (
                                 button.map(Message::Bluetooth),
-                                submenu.map(|(expanded, e)| (expanded, e.map(Message::Bluetooth))),
+                                submenu.map(|(expanded, e)| {
+                                    (
+                                        expanded,
+                                        e.map(Message::Bluetooth),
+                                        SubMenu::Bluetooth as u64,
+                                    )
+                                }),
                             )
                         },
                     ),
@@ -942,7 +957,9 @@ impl Settings {
                         .map(|(button, submenu)| {
                             (
                                 button.map(Message::Network),
-                                submenu.map(|(expanded, e)| (expanded, e.map(Message::Network))),
+                                submenu.map(|(expanded, e)| {
+                                    (expanded, e.map(Message::Network), SubMenu::Vpn as u64)
+                                }),
                             )
                         }),
                     (!self.remove_airplane_btn && self.can_change_airplane())
@@ -999,7 +1016,9 @@ impl Settings {
                     self.power.quick_setting_button().map(|(button, submenu)| {
                         (
                             button.map(Message::Power),
-                            submenu.map(|(expanded, e)| (expanded, e.map(Message::Power))),
+                            submenu.map(|(expanded, e)| {
+                                (expanded, e.map(Message::Power), SubMenu::Power as u64)
+                            }),
                         )
                     }),
                     self.power
@@ -1414,16 +1433,18 @@ fn quick_settings_section<'a>(buttons: Vec<QuickSettingEntry<'a>>) -> Element<'a
 
         group = group.push(button_row);
 
-        if let Some((expanded, content)) = left_menu {
+        if let Some((expanded, content, key)) = left_menu {
             group = group.push(
                 collapsible(expanded, sub_menu_wrapper(content))
+                    .key(key)
                     .animated(animated)
                     .open_padding_top(space.xs),
             );
         }
-        if let Some((expanded, content)) = right_menu {
+        if let Some((expanded, content, key)) = right_menu {
             group = group.push(
                 collapsible(expanded, sub_menu_wrapper(content))
+                    .key(key)
                     .animated(animated)
                     .open_padding_top(space.xs),
             );
