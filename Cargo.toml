@@ -79,6 +79,7 @@ ashell-services = { path = "crates/ashell-services", features = [
   "privacy",
   "serde",
   "throttle",
+  "updates",
   "upower",
   "weather",
   "xdg_icons",
