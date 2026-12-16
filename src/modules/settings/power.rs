@@ -10,8 +10,8 @@ use crate::{
     services::{
         ReadOnlyService, Service, ServiceEvent,
         upower::{
-            BatteryData, BatteryDataExt, BatteryHealth, BatteryStatus, PeripheralDeviceKindExt,
-            PeripheralExt, PowerProfile, UPowerCommand, UPowerService,
+            BatteryData, BatteryDataExt, BatteryHealth, BatteryStatus, Peripheral,
+            PeripheralDeviceKindExt, PeripheralExt, PowerProfile, UPowerCommand, UPowerService,
         },
     },
     theme::use_theme,
@@ -302,6 +302,22 @@ impl PowerSettings {
         .into()
     }
 
+    /// Peripherals passing the `peripheral_indicators` kind filter, in service
+    /// order. The bar mints tooltip indexes over this list, so the tooltip
+    /// must resolve them over the same list, not the unfiltered one.
+    fn shown_peripherals<'a>(
+        peripherals: &'a [Peripheral],
+        indicators: &PeripheralIndicators,
+    ) -> impl Iterator<Item = &'a Peripheral> {
+        let kinds_filter = match indicators {
+            PeripheralIndicators::All => None,
+            PeripheralIndicators::Specific(kinds) => Some(kinds.as_slice()),
+        };
+        peripherals
+            .iter()
+            .filter(move |p| kinds_filter.is_none_or(|kinds| kinds.contains(&p.kind)))
+    }
+
     /// The battery's health and charge cycles, unless `battery_health` hides them.
     fn shown_health(&self, battery: &BatteryData) -> Option<BatteryHealth> {
         battery.health.filter(|_| self.config.battery_health)
@@ -359,23 +375,12 @@ impl PowerSettings {
 
     pub fn peripheral_indicators<'a>(&self) -> Vec<Element<'a, Message>> {
         let size = super::Settings::indicator_size();
-        let kinds_filter = match &self.config.peripheral_indicators {
-            PeripheralIndicators::All => None,
-            PeripheralIndicators::Specific(kinds) => Some(kinds.as_slice()),
-        };
 
-        let Some(service) = self.service.as_ref().filter(|p| {
-            !p.peripherals.is_empty()
-                && kinds_filter
-                    .is_none_or(|kinds| p.peripherals.iter().any(|p| kinds.contains(&p.kind)))
-        }) else {
+        let Some(service) = self.service.as_ref() else {
             return Vec::new();
         };
 
-        service
-            .peripherals
-            .iter()
-            .filter(|p| kinds_filter.is_none_or(|kinds| kinds.contains(&p.kind)))
+        Self::shown_peripherals(&service.peripherals, &self.config.peripheral_indicators)
             .map(|p| {
                 let state = p.data.get_indicator_state();
                 let label = match self.config.peripheral_battery_format {
@@ -718,10 +723,57 @@ impl PowerSettings {
         index: usize,
     ) -> Option<(String, u32, StaticIcon)> {
         self.service.as_ref().and_then(|service| {
-            service.peripherals.get(index).map(|p| {
-                let capacity = p.data.capacity as u32;
-                (p.name.clone(), capacity, p.get_icon_state())
-            })
+            Self::shown_peripherals(&service.peripherals, &self.config.peripheral_indicators)
+                .nth(index)
+                .map(|p| {
+                    let capacity = p.data.capacity as u32;
+                    (p.name.clone(), capacity, p.get_icon_state())
+                })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BatteryData, BatteryStatus, Peripheral, PowerSettings};
+    use crate::config::PeripheralIndicators;
+    use crate::services::upower::PeripheralDeviceKind;
+
+    fn peripheral(name: &str, kind: PeripheralDeviceKind) -> Peripheral {
+        Peripheral {
+            name: name.to_string(),
+            kind,
+            data: BatteryData {
+                capacity: 50,
+                status: BatteryStatus::Unknown,
+                is_discharging: true,
+                health: None,
+            },
+            path: Default::default(),
+        }
+    }
+
+    fn names<'a>(peripherals: &'a [Peripheral], indicators: &PeripheralIndicators) -> Vec<&'a str> {
+        PowerSettings::shown_peripherals(peripherals, indicators)
+            .map(|p| p.name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn specific_filter_keeps_only_matching_kinds_in_order() {
+        let peripherals = vec![
+            peripheral("keys", PeripheralDeviceKind::Keyboard),
+            peripheral("mouse", PeripheralDeviceKind::Mouse),
+            peripheral("buds", PeripheralDeviceKind::Headphones),
+            peripheral("pad", PeripheralDeviceKind::Gamepad),
+        ];
+        let specific = PeripheralIndicators::Specific(vec![PeripheralDeviceKind::Mouse]);
+        // Index 0 over the filtered list is the mouse, not the keyboard that
+        // sits at index 0 in the unfiltered service list.
+        assert_eq!(names(&peripherals, &specific), ["mouse"]);
+        assert_eq!(
+            names(&peripherals, &PeripheralIndicators::All),
+            ["keys", "mouse", "buds", "pad"]
+        );
     }
 }

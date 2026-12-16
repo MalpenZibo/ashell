@@ -15,7 +15,7 @@ use std::{
     os::unix::net::UnixStream as StdUnixStream,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncWriteExt, BufReader},
     net::UnixStream,
     sync::broadcast,
 };
@@ -42,12 +42,8 @@ pub async fn execute_command(cmd: CompositorCommand) -> Result<()> {
         CompositorCommand::NextLayout => Action::SwitchLayout {
             layout: niri_ipc::LayoutSwitchTarget::Next,
         },
-        CompositorCommand::CustomDispatch(action, args) => {
-            if action == "spawn" {
-                Action::SpawnSh { command: args }
-            } else {
-                return Err(anyhow!("Unknown custom dispatch: {}", action));
-            }
+        CompositorCommand::CustomDispatch(action, _args) => {
+            return Err(anyhow!("Unknown custom dispatch: {action}"));
         }
 
         CompositorCommand::FocusAppWindow { pid, apps, title } => Action::FocusWindow {
@@ -79,7 +75,7 @@ pub async fn run_listener(tx: &broadcast::Sender<ServiceEvent<CompositorService>
 
     // 4. Read the Handled response
     let mut line = String::new();
-    reader.read_line(&mut line).await?;
+    super::read_line_capped(&mut reader, &mut line).await?;
 
     let reply: Reply = serde_json::from_str(&line).context("Failed to parse handshake")?;
     if let Err(e) = reply {
@@ -95,8 +91,9 @@ pub async fn run_listener(tx: &broadcast::Sender<ServiceEvent<CompositorService>
     // 6. Loop forever using the SAME reader
     loop {
         line.clear();
-        let bytes_read = reader.read_line(&mut line).await?;
+        let bytes_read = super::read_line_capped(&mut reader, &mut line).await?;
         if bytes_read == 0 {
+            log::warn!("Niri event stream ended (EOF); the listener will be restarted");
             break; // EOF
         }
 
@@ -185,7 +182,7 @@ async fn send_request(stream: &mut UnixStream, request: Request) -> Result<Respo
 
     let mut reader = BufReader::new(stream);
     let mut response_line = String::new();
-    reader.read_line(&mut response_line).await?;
+    super::read_line_capped(&mut reader, &mut response_line).await?;
 
     let reply: Reply = serde_json::from_str(&response_line)?;
     reply.map_err(|e| anyhow!("Niri error: {}", e))

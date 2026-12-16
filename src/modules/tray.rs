@@ -24,6 +24,14 @@ use log::debug;
 
 const MENU_MAX_HEIGHT: f32 = 600.;
 
+/// Deepest submenu level rendered with its children; past this only the
+/// label is shown, so a hostile or cyclic menu cannot recurse forever.
+const MAX_MENU_DEPTH: usize = 8;
+
+fn within_menu_depth(depth: usize) -> bool {
+    depth < MAX_MENU_DEPTH
+}
+
 fn is_separator(layout: &Layout) -> bool {
     layout.1.type_.as_deref() == Some("separator")
 }
@@ -199,7 +207,12 @@ impl TrayModule {
         }
     }
 
-    fn menu_voice<'a>(&'a self, name: &'a str, layout: &'a Layout) -> Element<'a, Message> {
+    fn menu_voice<'a>(
+        &'a self,
+        name: &'a str,
+        layout: &'a Layout,
+        depth: usize,
+    ) -> Element<'a, Message> {
         let space = use_theme(|theme| theme.space);
         match &layout.1 {
             LayoutProps {
@@ -262,10 +275,13 @@ impl TrayModule {
                     )
                     .push(if is_open {
                         Some(
-                            Column::with_children(
+                            Column::with_children(if within_menu_depth(depth) {
                                 renderable_children(&layout.2)
-                                    .map(|menu| self.menu_voice(name, menu)),
-                            )
+                                    .map(|menu| self.menu_voice(name, menu, depth + 1))
+                                    .collect::<Vec<_>>()
+                            } else {
+                                Vec::new()
+                            })
                             .padding(Padding::default().left(space.md))
                             .spacing(space.xxs),
                         )
@@ -375,7 +391,7 @@ impl TrayModule {
             .and_then(|item| item.menu.as_ref())
         {
             Some(menu) => Column::with_children(
-                renderable_children(&menu.2).map(|menu| self.menu_voice(name, menu)),
+                renderable_children(&menu.2).map(|menu| self.menu_voice(name, menu, 0)),
             )
             .spacing(space.xs),
             _ => Column::new(),
@@ -394,7 +410,10 @@ impl TrayModule {
 
 #[cfg(test)]
 mod tests {
-    use super::{TrayModule, is_separator, is_visible, renderable_children};
+    use super::{
+        MAX_MENU_DEPTH, TrayModule, is_separator, is_visible, renderable_children,
+        within_menu_depth,
+    };
     use crate::config::{RegexCfg, TrayModuleConfig};
     use crate::services::tray::dbus::{Layout, LayoutProps};
 
@@ -506,6 +525,14 @@ mod tests {
         let module = module_with_blocklist(&["blueman"]);
         assert!(module.is_blocklisted("org.blueman.sni"));
         assert!(!module.is_blocklisted("telegram"));
+    }
+
+    #[test]
+    fn menu_depth_stops_recursing_past_the_limit() {
+        assert!(within_menu_depth(0));
+        assert!(within_menu_depth(MAX_MENU_DEPTH - 1));
+        assert!(!within_menu_depth(MAX_MENU_DEPTH));
+        assert!(!within_menu_depth(MAX_MENU_DEPTH + 100));
     }
 
     #[test]

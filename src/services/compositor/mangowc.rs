@@ -11,11 +11,7 @@ use crate::services::ServiceEvent;
 use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
 use std::process::Command as StdCommand;
-use tokio::{
-    io::{AsyncBufReadExt, BufReader},
-    process::Command,
-    sync::broadcast,
-};
+use tokio::{io::BufReader, process::Command, sync::broadcast};
 
 #[derive(Deserialize)]
 struct AllMonitors {
@@ -70,7 +66,12 @@ pub fn is_available() -> bool {
 }
 
 pub async fn run_listener(tx: &broadcast::Sender<ServiceEvent<CompositorService>>) -> Result<()> {
-    send_state(tx, &fetch_state().await?);
+    // A transient failure here must not kill the listener before the watch
+    // starts; the first watch event (or the restart loop) recovers it.
+    match fetch_state().await {
+        Ok(state) => send_state(tx, &state),
+        Err(e) => log::warn!("MangoWC initial state fetch failed: {e}"),
+    }
 
     let mut child = Command::new("mmsg")
         .args(["watch", "all-monitors"])
@@ -87,7 +88,7 @@ pub async fn run_listener(tx: &broadcast::Sender<ServiceEvent<CompositorService>
 
     loop {
         line.clear();
-        let read = reader.read_line(&mut line).await?;
+        let read = super::read_line_capped(&mut reader, &mut line).await?;
         if read == 0 {
             break;
         }
@@ -140,8 +141,15 @@ async fn fetch_state() -> Result<CompositorState> {
 // monitor 0's ids equal to the tag index (single-monitor stays unchanged).
 const TAG_STRIDE: i32 = 100;
 
-fn encode_workspace_id(monitor_idx: usize, tag: i32) -> i32 {
-    monitor_idx as i32 * TAG_STRIDE + tag
+fn encode_workspace_id(monitor_idx: usize, tag: i32) -> Option<i32> {
+    // Tags outside one stride would collide with a neighbouring monitor's.
+    if !(0..TAG_STRIDE).contains(&tag) {
+        return None;
+    }
+    i32::try_from(monitor_idx)
+        .ok()
+        .and_then(|idx| idx.checked_mul(TAG_STRIDE))
+        .and_then(|base| base.checked_add(tag))
 }
 
 fn decode_workspace_id(id: i32) -> (usize, i32) {
@@ -160,8 +168,16 @@ fn build_state(all: AllMonitors) -> CompositorState {
     // workspace; `monitor_id` drives its color as on the Niri/Hyprland backends.
     for (idx, monitor) in all.monitors.iter().enumerate() {
         for tag in &monitor.tags {
+            let Some(id) = encode_workspace_id(idx, tag.index) else {
+                log::warn!(
+                    "MangoWC tag {} on monitor {} is outside the supported range; ignoring it",
+                    tag.index,
+                    monitor.name
+                );
+                continue;
+            };
             workspaces.push(CompositorWorkspace {
-                id: encode_workspace_id(idx, tag.index),
+                id,
                 index: tag.index,
                 name: tag.index.to_string(),
                 monitor: monitor.name.clone(),
@@ -176,7 +192,7 @@ fn build_state(all: AllMonitors) -> CompositorState {
         let mut selected_ids = monitor
             .active_tags
             .iter()
-            .map(|tag| encode_workspace_id(idx, *tag))
+            .filter_map(|tag| encode_workspace_id(idx, *tag))
             .collect::<Vec<_>>();
         selected_ids.sort_unstable();
         active_workspace_ids.extend(&selected_ids);
@@ -279,4 +295,19 @@ async fn run_mmsg<const N: usize>(args: [&str; N]) -> Result<String> {
     }
 
     Ok(stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::encode_workspace_id;
+
+    #[test]
+    fn encode_workspace_id_guards_the_stride() {
+        assert_eq!(encode_workspace_id(0, 1), Some(1));
+        assert_eq!(encode_workspace_id(0, 99), Some(99));
+        assert_eq!(encode_workspace_id(1, 1), Some(101));
+        assert_eq!(encode_workspace_id(0, 100), None);
+        assert_eq!(encode_workspace_id(1, -1), None);
+        assert_eq!(encode_workspace_id(usize::MAX, 1), None);
+    }
 }

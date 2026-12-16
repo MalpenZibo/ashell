@@ -128,11 +128,13 @@ impl Bluetooth {
         let conn = self.conn.clone();
 
         channel(100, |mut output| async move {
-            let mut events = match Self::events(&conn).await {
-                Ok(events) => events,
-                Err(err) => {
-                    error!("Failed to listen for bluetooth events: {err}");
-                    return;
+            let mut events = loop {
+                match Self::events(&conn).await {
+                    Ok(events) => break events,
+                    Err(err) => {
+                        error!("Failed to listen for bluetooth events: {err}");
+                        tokio::time::sleep(crate::retry::RETRY_DELAY).await;
+                    }
                 }
             };
 
@@ -182,6 +184,8 @@ impl Bluetooth {
                         Ok(data) => data,
                         Err(err) => {
                             warn!("Failed to read bluetooth data: {err}");
+                            tokio::time::sleep(crate::retry::RETRY_DELAY).await;
+                            stale = true;
                             continue;
                         }
                     }

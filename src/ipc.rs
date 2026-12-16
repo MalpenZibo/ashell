@@ -15,14 +15,20 @@ use crate::config;
 use crate::xdg;
 use anyhow::{Context, Result, anyhow};
 use clap::Subcommand;
-use iced::Subscription;
-
-use iced::futures::StreamExt;
+use iced::{Subscription, futures::SinkExt, stream::channel};
 
 /// Maximum bytes to read from a client connection.
 const MAX_REQUEST_LEN: u64 = 4096;
 /// Socket timeout for reading requests and writing query replies.
 const SOCKET_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+/// Client write timeout: sending one command line should be near-instant.
+const CLIENT_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+/// Client read timeout: the daemon acks on receipt, but a query reply waits
+/// on the app (e.g. serializing the notification list), so allow longer.
+const CLIENT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// Cap on a query reply; past it the missing trailing newline makes the
+/// client report an incomplete response instead of buffering unboundedly.
+const MAX_QUERY_RESPONSE_LEN: u64 = 64 * 1024 * 1024;
 
 /// IPC command that can be sent to the daemon.
 #[derive(Subcommand, Debug, Clone)]
@@ -385,6 +391,12 @@ pub fn run_client(cmd: &IpcCommand) -> Result<()> {
     let path = socket_path(false).context("locate IPC socket (is ashell running?)")?;
     let mut stream = UnixStream::connect(&path)
         .with_context(|| format!("connect to {} — is ashell running?", path.display()))?;
+    stream
+        .set_write_timeout(Some(CLIENT_WRITE_TIMEOUT))
+        .context("set write timeout")?;
+    stream
+        .set_read_timeout(Some(CLIENT_READ_TIMEOUT))
+        .context("set read timeout")?;
 
     let line = format!("{cmd}\n");
     stream.write_all(line.as_bytes()).context("send command")?;
@@ -394,7 +406,7 @@ pub fn run_client(cmd: &IpcCommand) -> Result<()> {
     let mut response = String::new();
     // A query reply can be larger than the command size limit.
     let response_limit = if cmd.is_query() {
-        u64::MAX
+        MAX_QUERY_RESPONSE_LEN
     } else {
         MAX_REQUEST_LEN
     };
@@ -540,45 +552,49 @@ fn init_listener() -> Option<tokio::net::UnixListener> {
 /// Subscription that listens for IPC commands on the Unix socket.
 pub fn subscription() -> Subscription<IpcEvent> {
     Subscription::run(|| {
-        iced::futures::stream::unfold(None::<tokio::net::UnixListener>, |listener| async {
-            let listener = match listener {
-                Some(l) => l,
-                None => init_listener()?,
+        channel(100, async move |output| {
+            let Some(listener) = init_listener() else {
+                return;
             };
-            let (request, listener) = match listener.accept().await {
-                Ok((stream, _)) => {
-                    let same_user = is_same_user(&stream);
-                    let request = match stream.into_std() {
-                        Ok(mut std_stream) if !same_user => {
-                            log::warn!("IPC: rejected connection from another user");
-                            write_response(&mut std_stream, "error permission denied");
-                            None
+            loop {
+                match listener.accept().await {
+                    Ok((stream, _)) => {
+                        let same_user = is_same_user(&stream);
+                        match stream.into_std() {
+                            Ok(std_stream) if same_user => {
+                                // One task per connection: a slow client (its
+                                // `handle_connection` read is timeout-bounded) must
+                                // not stall accepting the next connection. The
+                                // blocking read/write still runs on spawn_blocking.
+                                let mut output = output.clone();
+                                tokio::spawn(async move {
+                                    let request = tokio::task::spawn_blocking(move || {
+                                        handle_connection(std_stream)
+                                    })
+                                    .await
+                                    .unwrap_or_else(|e| {
+                                        log::error!("IPC connection task failed: {e}");
+                                        None
+                                    });
+                                    if let Some(request) = request {
+                                        let _ = output.send(request).await;
+                                    }
+                                });
+                            }
+                            Ok(mut std_stream) => {
+                                log::warn!("IPC: rejected connection from another user");
+                                write_response(&mut std_stream, "error permission denied");
+                            }
+                            Err(e) => log::error!("IPC stream conversion error: {e}"),
                         }
-                        Ok(std_stream) => {
-                            // `handle_connection` reads with a bounded timeout;
-                            // keep that blocking work off the async executor.
-                            tokio::task::spawn_blocking(move || handle_connection(std_stream))
-                                .await
-                                .unwrap_or_else(|e| {
-                                    log::error!("IPC connection task failed: {e}");
-                                    None
-                                })
-                        }
-                        Err(e) => {
-                            log::error!("IPC stream conversion error: {e}");
-                            None
-                        }
-                    };
-                    (request, listener)
+                    }
+                    Err(e) => {
+                        log::error!("IPC accept error: {e}");
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
                 }
-                Err(e) => {
-                    log::error!("IPC accept error: {e}");
-                    (None, listener)
-                }
-            };
-            Some((request, Some(listener)))
+            }
         })
-        .filter_map(iced::futures::future::ready)
     })
 }
 

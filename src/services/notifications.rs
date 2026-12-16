@@ -4,7 +4,7 @@ use iced::{
     futures::{SinkExt, StreamExt},
     stream::channel,
 };
-use log::error;
+use log::{debug, error};
 use std::{
     hash::{Hash, Hasher},
     pin::pin,
@@ -36,21 +36,39 @@ pub fn subscribe(config: Arc<NotificationsConfig>) -> Subscription<Event> {
     Subscription::run_with(Start(config), |Start(config)| {
         let config = NotificationsConfig::clone(config);
         channel(100, async move |mut output| {
-            let handle = match Notifications::connect(config).await {
-                Ok(handle) => handle,
-                Err(err) => {
-                    error!("Failed to initialize notifications service: {err}");
+            // `Connected` precedes the first snapshot and this event type is
+            // not a `ServiceEvent`, so this pump retries by hand instead of
+            // using `pump_service`.
+            let mut failing = false;
+            loop {
+                let handle = match Notifications::connect(config.clone()).await {
+                    Ok(handle) => {
+                        failing = false;
+                        handle
+                    }
+                    Err(err) => {
+                        if std::mem::replace(&mut failing, true) {
+                            debug!("Failed to initialize notifications service: {err}");
+                        } else {
+                            error!("Failed to initialize notifications service: {err}");
+                        }
+                        tokio::time::sleep(super::SERVICE_RETRY_DELAY).await;
+                        continue;
+                    }
+                };
+
+                let mut updates = pin!(handle.updates());
+                if output.send(Event::Connected(handle.clone())).await.is_err() {
                     return;
                 }
-            };
 
-            let mut updates = pin!(handle.updates());
-            let _ = output.send(Event::Connected(handle.clone())).await;
-
-            while let Some(data) = updates.next().await {
-                if output.send(Event::Snapshot(data)).await.is_err() {
-                    return;
+                while let Some(data) = updates.next().await {
+                    if output.send(Event::Snapshot(data)).await.is_err() {
+                        return;
+                    }
                 }
+
+                tokio::time::sleep(super::SERVICE_RETRY_DELAY).await;
             }
         })
     })

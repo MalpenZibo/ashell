@@ -1,13 +1,9 @@
 use super::{ReadOnlyService, Service, ServiceEvent};
 use crate::utils::remote_value::Remote;
 use ashell_services::{brightness::Brightness, throttle::ThrottleExt};
-use iced::{
-    Subscription, Task,
-    futures::{SinkExt, StreamExt},
-    stream::channel,
-};
+use iced::{Subscription, Task, futures::StreamExt, stream::channel};
 use log::error;
-use std::{any::TypeId, pin::pin, time::Duration};
+use std::{any::TypeId, time::Duration};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
@@ -56,35 +52,36 @@ impl ReadOnlyService for BrightnessService {
 
     fn subscribe() -> Subscription<ServiceEvent<Self>> {
         Subscription::run_with(TypeId::of::<Self>(), |_| {
-            channel(100, async |mut output| {
-                let handle = match Brightness::connect().await {
-                    Ok(handle) => handle,
-                    Err(err) => {
-                        error!("Failed to connect to system bus for brightness: {err}");
-                        return;
-                    }
-                };
-
-                let (commander, commands) = tokio::sync::mpsc::unbounded_channel();
-                Self::start_commander(handle.clone(), commands);
-
-                // A service exists only while there is a backlight device
-                let mut present = false;
-                let mut updates = pin!(handle.updates());
-                while let Some(data) = updates.next().await {
-                    let event = match data {
-                        Some(data) if !present => ServiceEvent::Init(BrightnessService {
-                            handle: handle.clone(),
-                            current: Remote::new(data.current),
-                            max: data.max,
-                            commander: commander.clone(),
-                        }),
-                        None if !present => continue,
-                        data => ServiceEvent::Update(data),
-                    };
-                    present = data.is_some();
-                    let _ = output.send(event).await;
-                }
+            channel(100, async |output| {
+                super::pump_service(
+                    "brightness service",
+                    output,
+                    Brightness::connect,
+                    |handle: &Brightness| handle.updates().boxed(),
+                    |handle: &Brightness| {
+                        let (commander, commands) = tokio::sync::mpsc::unbounded_channel();
+                        Self::start_commander(handle.clone(), commands);
+                        let handle = handle.clone();
+                        // A service exists only while there is a backlight device
+                        let mut present = false;
+                        move |data: Option<BrightnessData>| {
+                            let is_some = data.is_some();
+                            let event = match data {
+                                Some(data) if !present => ServiceEvent::Init(BrightnessService {
+                                    handle: handle.clone(),
+                                    current: Remote::new(data.current),
+                                    max: data.max,
+                                    commander: commander.clone(),
+                                }),
+                                None if !present => return None,
+                                data => ServiceEvent::Update(data),
+                            };
+                            present = is_some;
+                            Some(event)
+                        }
+                    },
+                )
+                .await;
             })
         })
     }

@@ -295,3 +295,66 @@ fn en_us_langid() -> LanguageIdentifier {
 fn celsius_to_fahrenheit(cel: i32) -> i32 {
     (cel as f64 * 9.0 / 5.0 + 32.0).round() as i32
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bcp47_normalization() {
+        assert_eq!(normalize_to_bcp47("en_US.UTF-8"), "en-US");
+        assert_eq!(normalize_to_bcp47("de_DE"), "de-DE");
+        assert_eq!(normalize_to_bcp47("sr_RS@latin"), "sr-Latn-RS");
+        assert_eq!(normalize_to_bcp47("ru_RU@cyrillic"), "ru-Cyrl-RU");
+        assert_eq!(normalize_to_bcp47("fr_FR.UTF-8@euro"), "fr-FR");
+        assert_eq!(normalize_to_bcp47("zh_Hans_CN"), "zh-Hans-CN");
+    }
+
+    #[test]
+    fn posix_normalization() {
+        assert_eq!(normalize_to_posix("en-US"), "en_US");
+        assert_eq!(normalize_to_posix("de_DE.UTF-8@euro"), "de_DE@euro");
+        assert_eq!(normalize_to_posix("en_US.UTF-8"), "en_US");
+    }
+
+    #[test]
+    fn chrono_locale_parsing() {
+        assert_eq!(chrono_locale_from_posix("en_US.UTF-8"), Some(Locale::en_US));
+        // chrono knows some @variants directly; unknown ones fall back to the base.
+        assert!(chrono_locale_from_posix("de_DE@euro").is_some());
+        assert_eq!(
+            chrono_locale_from_posix("en_US@posixx"),
+            Some(Locale::en_US)
+        );
+        assert_eq!(chrono_locale_from_posix("C.UTF-8"), None);
+        assert_eq!(chrono_locale_from_posix("xx_YY"), None);
+    }
+
+    #[test]
+    fn imperial_locales_by_name() {
+        for name in ["en_US", "en_US.UTF-8", "en_LR", "my_MM.UTF-8"] {
+            assert_eq!(units_from_locale_name(name), UnitSystem::Imperial, "{name}");
+        }
+        for name in ["en_GB", "de_DE.UTF-8", "C", "C.UTF-8", "fr_FR@euro"] {
+            assert_eq!(units_from_locale_name(name), UnitSystem::Metric, "{name}");
+        }
+    }
+
+    #[test]
+    fn imperial_locales_by_chrono_locale() {
+        assert_eq!(derive_units(Locale::en_US), UnitSystem::Imperial);
+        assert_eq!(derive_units(Locale::en_GB), UnitSystem::Metric);
+        assert_eq!(derive_units(Locale::de_DE), UnitSystem::Metric);
+    }
+
+    #[test]
+    fn celsius_conversion() {
+        assert_eq!(celsius_to_fahrenheit(-40), -40);
+        assert_eq!(celsius_to_fahrenheit(0), 32);
+        assert_eq!(celsius_to_fahrenheit(100), 212);
+        assert_eq!(celsius_to_fahrenheit(37), 99);
+        assert_eq!(celsius_to_fahrenheit(-17), 1);
+        assert_eq!(TemperatureUnit::Celsius.convert_celsius(21), 21);
+        assert_eq!(TemperatureUnit::Fahrenheit.convert_celsius(21), 70);
+    }
+}

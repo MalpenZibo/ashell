@@ -1,12 +1,7 @@
 use super::{ReadOnlyService, ServiceEvent};
 use ashell_services::privacy::Privacy;
-use iced::{
-    Subscription,
-    futures::{SinkExt, StreamExt},
-    stream::channel,
-};
-use log::error;
-use std::{any::TypeId, ops::Deref, pin::pin};
+use iced::{Subscription, futures::StreamExt, stream::channel};
+use std::{any::TypeId, ops::Deref};
 
 pub use ashell_services::privacy::PrivacyData;
 
@@ -33,26 +28,25 @@ impl ReadOnlyService for PrivacyService {
 
     fn subscribe() -> Subscription<ServiceEvent<Self>> {
         Subscription::run_with(TypeId::of::<Self>(), |_| {
-            channel(100, async |mut output| {
-                let handle = match Privacy::connect().await {
-                    Ok(handle) => handle,
-                    Err(err) => {
-                        error!("Failed to start the privacy service: {err}");
-                        return;
-                    }
-                };
-
-                let mut updates = pin!(handle.updates());
-                let Some(data) = updates.next().await else {
-                    return;
-                };
-                let _ = output
-                    .send(ServiceEvent::Init(PrivacyService { data }))
-                    .await;
-
-                while let Some(data) = updates.next().await {
-                    let _ = output.send(ServiceEvent::Update(data)).await;
-                }
+            channel(100, async |output| {
+                super::pump_service(
+                    "privacy service",
+                    output,
+                    Privacy::connect,
+                    |handle: &Privacy| handle.updates().boxed(),
+                    |_handle: &Privacy| {
+                        let mut initialized = false;
+                        move |data: PrivacyData| {
+                            if initialized {
+                                Some(ServiceEvent::Update(data))
+                            } else {
+                                initialized = true;
+                                Some(ServiceEvent::Init(PrivacyService { data }))
+                            }
+                        }
+                    },
+                )
+                .await;
             })
         })
     }

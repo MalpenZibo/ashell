@@ -3,10 +3,10 @@ use crate::{components::icons::StaticIcon, utils::IndicatorState};
 use ashell_services::network::{Network, NetworkData};
 use iced::{
     Subscription, Task,
-    futures::{SinkExt, StreamExt, stream},
+    futures::{StreamExt, stream},
     stream::channel,
 };
-use log::{error, info, warn};
+use log::{info, warn};
 use std::{any::TypeId, ops::Deref};
 
 pub use ashell_services::network::{
@@ -153,52 +153,55 @@ impl NetworkService {
         Subscription::run_with(
             (TypeId::of::<Self>(), password_requests),
             |&(_, password_requests)| {
-                channel(100, async move |mut output| {
-                    let handle = match Network::connect().await {
-                        Ok(handle) => handle,
-                        Err(err) => {
-                            error!("Failed to connect to system bus: {err}");
-                            return;
-                        }
-                    };
-
-                    let mut present = false;
-                    let mut pending = Vec::new();
-                    let updates = handle.updates().map(NetworkEvent::Data);
-                    let mut events = if password_requests {
-                        let requests = handle
-                            .password_requests()
-                            .map(NetworkEvent::PasswordRequests);
-                        stream::select(updates, requests).boxed()
-                    } else {
-                        updates.boxed()
-                    };
-                    while let Some(event) = events.next().await {
-                        let event = match event {
-                            NetworkEvent::Data(Some(data)) if !present => {
-                                info!("Network service initialized");
-                                present = true;
-                                ServiceEvent::Init(NetworkService {
-                                    handle: handle.clone(),
-                                    data,
-                                    password_requests: pending.clone(),
-                                })
+                channel(100, async move |output| {
+                    super::pump_service(
+                        "network service",
+                        output,
+                        Network::connect,
+                        move |handle: &Network| {
+                            let updates = handle.updates().map(NetworkEvent::Data);
+                            if password_requests {
+                                let requests = handle
+                                    .password_requests()
+                                    .map(NetworkEvent::PasswordRequests);
+                                stream::select(updates, requests).boxed()
+                            } else {
+                                updates.boxed()
                             }
-                            NetworkEvent::Data(None) if !present => continue,
-                            NetworkEvent::Data(data) => {
-                                present = data.is_some();
-                                ServiceEvent::Update(NetworkEvent::Data(data))
-                            }
-                            NetworkEvent::PasswordRequests(requests) => {
-                                pending.clone_from(&requests);
-                                if !present {
-                                    continue;
+                        },
+                        |handle: &Network| {
+                            let handle = handle.clone();
+                            let mut present = false;
+                            let mut pending = Vec::new();
+                            move |event: NetworkEvent| match event {
+                                NetworkEvent::Data(Some(data)) if !present => {
+                                    info!("Network service initialized");
+                                    present = true;
+                                    Some(ServiceEvent::Init(NetworkService {
+                                        handle: handle.clone(),
+                                        data,
+                                        password_requests: pending.clone(),
+                                    }))
                                 }
-                                ServiceEvent::Update(NetworkEvent::PasswordRequests(requests))
+                                NetworkEvent::Data(None) if !present => None,
+                                NetworkEvent::Data(data) => {
+                                    present = data.is_some();
+                                    Some(ServiceEvent::Update(NetworkEvent::Data(data)))
+                                }
+                                NetworkEvent::PasswordRequests(requests) => {
+                                    pending.clone_from(&requests);
+                                    if present {
+                                        Some(ServiceEvent::Update(NetworkEvent::PasswordRequests(
+                                            requests,
+                                        )))
+                                    } else {
+                                        None
+                                    }
+                                }
                             }
-                        };
-                        let _ = output.send(event).await;
-                    }
+                        },
+                    )
+                    .await;
                 })
             },
         )

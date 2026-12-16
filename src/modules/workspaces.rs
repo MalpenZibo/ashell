@@ -111,8 +111,22 @@ pub enum Message {
     ToggleSpecialWorkspace(String),
     Scroll(i32, Option<String>),
     ConfigReloaded(WorkspacesModuleConfig),
-    ScrollAccumulator(f32),
+    ScrollAccumulator(f32, Option<String>),
     IconCacheWarmed,
+}
+
+/// Accumulated scroll (already invert-adjusted by the view) needed before a
+/// workspace switch fires.
+const SCROLL_SENSIBILITY: f32 = 3.0;
+
+fn scroll_direction(accumulator: f32) -> Option<i32> {
+    if accumulator >= SCROLL_SENSIBILITY {
+        Some(1)
+    } else if accumulator <= -SCROLL_SENSIBILITY {
+        Some(-1)
+    } else {
+        None
+    }
 }
 
 pub struct Workspaces {
@@ -504,14 +518,16 @@ impl Workspaces {
                 self.recalculate_ui_workspaces();
                 iced::Task::none()
             }
-            Message::ScrollAccumulator(value) => {
+            Message::ScrollAccumulator(value, monitor) => {
                 if value == 0. {
-                    self.scroll_accumulator = 0.;
-                } else {
-                    self.scroll_accumulator += value;
+                    return iced::Task::none();
                 }
+                self.scroll_accumulator += value;
 
-                iced::Task::none()
+                match scroll_direction(self.scroll_accumulator) {
+                    Some(direction) => self.update(Message::Scroll(direction, monitor)),
+                    None => iced::Task::none(),
+                }
             }
         }
     }
@@ -775,52 +791,52 @@ impl Workspaces {
 
         MouseArea::new(row)
             .on_scroll(move |direction| {
-                let scroll = |dir: i32| Message::Scroll(dir, scroll_monitor.clone());
-                match direction {
-                    iced::mouse::ScrollDelta::Lines { y, .. } => {
-                        if y.is_sign_positive() {
-                            match self.config.invert_scroll_direction {
-                                Some(InvertScrollDirection::All | InvertScrollDirection::Mouse) => {
-                                    scroll(-1)
-                                }
-                                Some(InvertScrollDirection::Trackpad) | None => scroll(1),
-                            }
-                        } else {
-                            match self.config.invert_scroll_direction {
-                                Some(InvertScrollDirection::All | InvertScrollDirection::Mouse) => {
-                                    scroll(1)
-                                }
-                                Some(InvertScrollDirection::Trackpad) | None => scroll(-1),
-                            }
-                        }
+                // Always accumulate here; `update` decides once the threshold
+                // is crossed. The view's captured accumulator is stale by a
+                // frame, so it must not make the decision.
+                let (y, invert) = match direction {
+                    iced::mouse::ScrollDelta::Lines { y: 0.0, .. } => {
+                        return Message::ScrollAccumulator(0., scroll_monitor.clone());
                     }
-                    iced::mouse::ScrollDelta::Pixels { y, .. } => {
-                        let sensibility = 3.;
-
-                        if self.scroll_accumulator.abs() < sensibility {
-                            Message::ScrollAccumulator(y)
-                        } else if self.scroll_accumulator.is_sign_positive() {
-                            match self.config.invert_scroll_direction {
-                                Some(
-                                    InvertScrollDirection::All | InvertScrollDirection::Trackpad,
-                                ) => scroll(-1),
-                                Some(InvertScrollDirection::Mouse) | None => scroll(1),
-                            }
-                        } else {
-                            match self.config.invert_scroll_direction {
-                                Some(
-                                    InvertScrollDirection::All | InvertScrollDirection::Trackpad,
-                                ) => scroll(1),
-                                Some(InvertScrollDirection::Mouse) | None => scroll(-1),
-                            }
-                        }
+                    iced::mouse::ScrollDelta::Lines { y, .. } => (
+                        y,
+                        matches!(
+                            self.config.invert_scroll_direction,
+                            Some(InvertScrollDirection::All | InvertScrollDirection::Mouse)
+                        ),
+                    ),
+                    iced::mouse::ScrollDelta::Pixels { y: 0.0, .. } => {
+                        return Message::ScrollAccumulator(0., scroll_monitor.clone());
                     }
-                }
+                    iced::mouse::ScrollDelta::Pixels { y, .. } => (
+                        y,
+                        matches!(
+                            self.config.invert_scroll_direction,
+                            Some(InvertScrollDirection::All | InvertScrollDirection::Trackpad)
+                        ),
+                    ),
+                };
+                Message::ScrollAccumulator(if invert { -y } else { y }, scroll_monitor.clone())
             })
             .into()
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
         CompositorService::subscribe().map(|event| Message::ServiceEvent(Box::new(event)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SCROLL_SENSIBILITY, scroll_direction};
+
+    #[test]
+    fn scroll_direction_fires_only_at_the_threshold() {
+        assert_eq!(scroll_direction(0.0), None);
+        assert_eq!(scroll_direction(SCROLL_SENSIBILITY - 0.1), None);
+        assert_eq!(scroll_direction(SCROLL_SENSIBILITY), Some(1));
+        assert_eq!(scroll_direction(SCROLL_SENSIBILITY + 10.0), Some(1));
+        assert_eq!(scroll_direction(-(SCROLL_SENSIBILITY - 0.1)), None);
+        assert_eq!(scroll_direction(-SCROLL_SENSIBILITY), Some(-1));
     }
 }

@@ -317,6 +317,7 @@ impl Custom {
                         .arg("-c")
                         .arg(&listen_cmd)
                         .stdout(Stdio::piped())
+                        .kill_on_drop(true)
                         .spawn();
 
                     match command {
@@ -324,44 +325,53 @@ impl Custom {
                             if let Some(stdout) = child.stdout.take() {
                                 let mut reader = BufReader::new(stdout).lines();
                                 let mut buf = String::new();
+                                // Keep `child` in this task: cancelling the
+                                // subscription drops it, and `kill_on_drop`
+                                // then kills the process instead of leaking it.
+                                let mut wait = Box::pin(child.wait());
 
-                                // Ensure the child process is spawned in the runtime so it can
-                                // make progress on its own while we await for any output.
-                                tokio::spawn(async move {
-                                    match child.wait().await {
-                                        Ok(status) => info!("child status was: {status}"),
-                                        Err(e) => warn!("child process encountered an error: {e}"),
-                                    }
-                                });
-
-                                while let Some(line) = reader.next_line().await.ok().flatten() {
-                                    buf.push_str(&line);
-                                    buf.push('\n');
-                                    match serde_json::from_str::<CustomListenData>(&buf) {
-                                        Ok(event) => {
-                                            buf.clear();
-                                            if let Err(e) = output
-                                                .try_send((name.clone(), Message::Update(event)))
-                                            {
-                                                error!(
-                                                    "Failed to send update for custom module '{name}': {e}"
-                                                );
+                                loop {
+                                    tokio::select! {
+                                        status = wait.as_mut() => {
+                                            match status {
+                                                Ok(status) => info!("child status was: {status}"),
+                                                Err(e) => warn!("child process encountered an error: {e}"),
                                             }
+                                            break;
                                         }
-                                        Err(e) if e.is_eof() => {
-                                            if buf.len() > 1 << 20 {
-                                                warn!(
-                                                    "custom module '{name}': dropping {} bytes of unterminated JSON",
-                                                    buf.len()
-                                                );
-                                                buf.clear();
+                                        line = reader.next_line() => {
+                                            let Some(line) = line.ok().flatten() else {
+                                                break;
+                                            };
+                                            buf.push_str(&line);
+                                            buf.push('\n');
+                                            match serde_json::from_str::<CustomListenData>(&buf) {
+                                                Ok(event) => {
+                                                    buf.clear();
+                                                    if let Err(e) = output
+                                                        .try_send((name.clone(), Message::Update(event)))
+                                                    {
+                                                        error!(
+                                                            "Failed to send update for custom module '{name}': {e}"
+                                                        );
+                                                    }
+                                                }
+                                                Err(e) if e.is_eof() => {
+                                                    if buf.len() > 1 << 20 {
+                                                        warn!(
+                                                            "custom module '{name}': dropping {} bytes of unterminated JSON",
+                                                            buf.len()
+                                                        );
+                                                        buf.clear();
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    error!(
+                                                        "Failed to parse JSON for custom module '{name}': {e} (payload: {buf})"
+                                                    );
+                                                    buf.clear();
+                                                }
                                             }
-                                        }
-                                        Err(e) => {
-                                            error!(
-                                                "Failed to parse JSON for custom module '{name}': {e} (payload: {buf})"
-                                            );
-                                            buf.clear();
                                         }
                                     }
                                 }

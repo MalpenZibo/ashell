@@ -47,6 +47,11 @@ const ITEM_RETRY_DELAYS: [Duration; 3] = [
 /// Retry delay for a failed watcher connection or event stream.
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 
+/// Largest pixmap dimension accepted as a tray icon. Bigger entries are
+/// unusable as status icons, and feeding them to the image atlas would
+/// allocate megabytes per icon for nothing.
+const MAX_PIXMAP_DIMENSION: i32 = 512;
+
 /// The object answered but has no such property.
 fn is_missing_property(err: &zbus::Error) -> bool {
     matches!(
@@ -100,6 +105,13 @@ fn pixmap_to_icon(icons: Vec<dbus::Icon>) -> Option<TrayIcon> {
                 debug!(
                     "unable to convert pixmap to icon: invalid dimensions {}x{}",
                     i.width, i.height
+                );
+                return false;
+            }
+            if i.width > MAX_PIXMAP_DIMENSION || i.height > MAX_PIXMAP_DIMENSION {
+                debug!(
+                    "unable to convert pixmap to icon: dimensions {}x{} exceed {}px maximum",
+                    i.width, i.height, MAX_PIXMAP_DIMENSION
                 );
                 return false;
             }
@@ -1086,6 +1098,27 @@ mod tests {
             bytes: vec![0u8; 100],
         };
         assert!(pixmap_to_icon(vec![icon]).is_none());
+    }
+
+    #[test]
+    fn pixmap_to_icon_rejects_oversized_pixmap() {
+        assert!(pixmap_to_icon(vec![valid_pixmap(513, 24)]).is_none());
+        assert!(pixmap_to_icon(vec![valid_pixmap(24, 513)]).is_none());
+        assert!(pixmap_to_icon(vec![valid_pixmap(1024, 1024)]).is_none());
+    }
+
+    #[test]
+    fn pixmap_to_icon_accepts_pixmap_at_the_dimension_limit() {
+        assert!(pixmap_to_icon(vec![valid_pixmap(512, 512)]).is_some());
+    }
+
+    #[test]
+    fn pixmap_to_icon_picks_largest_valid_pixmap_when_largest_is_oversized() {
+        let result = pixmap_to_icon(vec![valid_pixmap(1024, 1024), valid_pixmap(48, 48)]);
+        assert!(matches!(
+            result,
+            Some(crate::services::tray::TrayIcon::Image(_))
+        ));
     }
 
     #[test]

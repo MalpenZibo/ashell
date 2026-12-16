@@ -4,13 +4,9 @@ use crate::{
     utils::{IndicatorState, remote_value::Remote},
 };
 use ashell_services::{throttle::ThrottleExt, upower::UPower};
-use iced::{
-    Subscription, Task,
-    futures::{SinkExt, StreamExt},
-    stream::channel,
-};
+use iced::{Subscription, Task, futures::StreamExt, stream::channel};
 use log::{error, info, warn};
-use std::{any::TypeId, ops::Deref, pin::pin, time::Duration};
+use std::{any::TypeId, ops::Deref, time::Duration};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
@@ -287,37 +283,37 @@ impl ReadOnlyService for UPowerService {
 
     fn subscribe() -> Subscription<ServiceEvent<Self>> {
         Subscription::run_with(TypeId::of::<Self>(), |_| {
-            channel(100, async |mut output| {
-                let handle = match UPower::connect().await {
-                    Ok(handle) => handle,
-                    Err(err) => {
-                        error!("Failed to connect to system bus for upower: {err}");
-                        return;
-                    }
-                };
-
-                let mut updates = pin!(handle.updates());
-                let Some(data) = updates.next().await else {
-                    return;
-                };
-                info!("UPower service initialized");
-
-                let (kbd_commander, commands) = tokio::sync::mpsc::unbounded_channel();
-                Self::start_kbd_commander(handle.clone(), commands);
-
-                let mut service = UPowerService {
-                    handle,
-                    data,
-                    kbd_backlight: None,
-                    kbd_retained: None,
-                    kbd_commander,
-                };
-                service.sync_kbd_backlight();
-                let _ = output.send(ServiceEvent::Init(service)).await;
-
-                while let Some(data) = updates.next().await {
-                    let _ = output.send(ServiceEvent::Update(data)).await;
-                }
+            channel(100, async |output| {
+                super::pump_service(
+                    "UPower service",
+                    output,
+                    UPower::connect,
+                    |handle: &UPower| handle.updates().boxed(),
+                    |handle: &UPower| {
+                        let (kbd_commander, commands) = tokio::sync::mpsc::unbounded_channel();
+                        Self::start_kbd_commander(handle.clone(), commands);
+                        let handle = handle.clone();
+                        let mut initialized = false;
+                        move |data: UPowerData| {
+                            if initialized {
+                                Some(ServiceEvent::Update(data))
+                            } else {
+                                initialized = true;
+                                info!("UPower service initialized");
+                                let mut service = UPowerService {
+                                    handle: handle.clone(),
+                                    data,
+                                    kbd_backlight: None,
+                                    kbd_retained: None,
+                                    kbd_commander: kbd_commander.clone(),
+                                };
+                                service.sync_kbd_backlight();
+                                Some(ServiceEvent::Init(service))
+                            }
+                        }
+                    },
+                )
+                .await;
             })
         })
     }

@@ -47,6 +47,9 @@ const WATCHED_EVENTS: [&str; 17] = [
 /// Coalesce the burst of events one user action produces.
 const EVENT_COALESCE: Duration = Duration::from_millis(50);
 
+/// Peer-controlled frame lengths above this are refused instead of allocated.
+const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
+
 /// Since 0.11 Wayfire's `geometry_t` is double-based, so geometry arrives as
 /// `"width": 2240.0` and serde rejects it for integer fields; accept both.
 fn de_number<'de, D>(deserializer: D) -> Result<i64, D::Error>
@@ -412,6 +415,11 @@ async fn read_message(stream: &mut UnixStream) -> Result<Value> {
     let mut len_buf = [0u8; 4];
     stream.read_exact(&mut len_buf).await?;
     let len = u32::from_le_bytes(len_buf) as usize;
+    if len > MAX_FRAME_LEN {
+        return Err(anyhow!(
+            "Wayfire IPC frame length {len} exceeds {MAX_FRAME_LEN} bytes"
+        ));
+    }
 
     let mut buf = vec![0u8; len];
     stream.read_exact(&mut buf).await?;
@@ -593,7 +601,9 @@ fn build_state(
     }
 
     {
-        let mut slots = slot_map().lock().unwrap();
+        let mut slots = slot_map()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         *slots = new_slots;
     }
 
@@ -662,7 +672,9 @@ async fn next_layout() -> Result<()> {
 }
 
 fn find_cell(id: i32) -> Result<WfCell> {
-    let slots = slot_map().lock().unwrap();
+    let slots = slot_map()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     slots
         .iter()
         .find(|c| c.id == id)

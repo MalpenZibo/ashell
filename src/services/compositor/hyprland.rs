@@ -12,8 +12,14 @@ use hyprland::{
 };
 use itertools::Itertools;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use tokio::sync::{RwLock, broadcast};
+use std::time::Duration;
+use tokio::sync::{Notify, RwLock, broadcast};
+use tokio::time::timeout;
+
+/// Coalesce the burst of events one user action produces.
+const EVENT_COALESCE: Duration = Duration::from_millis(50);
 
 /// Cached result of a successful [`detect_lua_config`] probe. Hyprland picks
 /// its config provider once at startup, so the answer stays valid for the
@@ -234,22 +240,20 @@ pub async fn run_listener(tx: &broadcast::Sender<ServiceEvent<CompositorService>
 
     let mut listener = AsyncEventListener::new();
 
+    // Handlers only mark the state dirty; one task fetches (6 blocking
+    // round-trips) at most once per burst instead of once per event.
+    let dirty = Arc::new(AtomicBool::new(false));
+    let notify = Arc::new(Notify::new());
+
     macro_rules! add_refresh_handler {
         ($method:ident) => {
             listener.$method({
-                let tx = tx.clone();
-                let internal_state = Arc::clone(&internal_state);
+                let dirty = Arc::clone(&dirty);
+                let notify = Arc::clone(&notify);
                 move |_| {
-                    let tx = tx.clone();
-                    let internal_state = Arc::clone(&internal_state);
-                    Box::pin(async move {
-                        let state_guard = internal_state.read().await;
-                        if let Ok(state) = fetch_full_state(&*state_guard) {
-                            let _ = tx.send(ServiceEvent::Update(CompositorEvent::StateChanged(
-                                Box::new(state),
-                            )));
-                        }
-                    })
+                    dirty.store(true, Ordering::SeqCst);
+                    notify.notify_one();
+                    Box::pin(async move {})
                 }
             });
         };
@@ -272,26 +276,58 @@ pub async fn run_listener(tx: &broadcast::Sender<ServiceEvent<CompositorService>
 
     // custom refresh handler that takes the changed value as the submap
     listener.add_sub_map_changed_handler({
-        let tx = tx.clone();
+        let dirty = Arc::clone(&dirty);
+        let notify = Arc::clone(&notify);
+        let internal_state = Arc::clone(&internal_state);
         move |new_submap| {
-            let tx = tx.clone();
+            let dirty = Arc::clone(&dirty);
+            let notify = Arc::clone(&notify);
             let internal_state = Arc::clone(&internal_state);
             Box::pin(async move {
-                let mut state_guard = internal_state.write().await;
-                state_guard.submap = new_submap;
-                if let Ok(state) = fetch_full_state(&state_guard) {
-                    let _ = tx.send(ServiceEvent::Update(CompositorEvent::StateChanged(
-                        Box::new(state),
-                    )));
+                {
+                    let mut state_guard = internal_state.write().await;
+                    state_guard.submap = new_submap;
                 }
+                dirty.store(true, Ordering::SeqCst);
+                notify.notify_one();
             })
         }
     });
 
-    listener
+    // Coalesce bursts like the Wayfire backend: wait for a quiet 50ms,
+    // then fetch once if anything arrived in the meantime (including
+    // events that landed while the previous fetch was running).
+    let fetch_task = {
+        let tx = tx.clone();
+        let dirty = Arc::clone(&dirty);
+        let notify = Arc::clone(&notify);
+        let internal_state = Arc::clone(&internal_state);
+        tokio::spawn(async move {
+            loop {
+                notify.notified().await;
+                while timeout(EVENT_COALESCE, notify.notified()).await.is_ok() {}
+                if !dirty.swap(false, Ordering::SeqCst) {
+                    continue;
+                }
+                let state_guard = internal_state.read().await;
+                match fetch_full_state(&state_guard) {
+                    Ok(state) => {
+                        let _ = tx.send(ServiceEvent::Update(CompositorEvent::StateChanged(
+                            Box::new(state),
+                        )));
+                    }
+                    Err(e) => log::debug!("Failed to refresh Hyprland state: {e}"),
+                }
+            }
+        })
+    };
+
+    let result = listener
         .start_listener_async()
         .await
-        .map_err(|e| anyhow::anyhow!(e))
+        .map_err(|e| anyhow::anyhow!(e));
+    fetch_task.abort();
+    result
 }
 
 fn fetch_full_state(internal_state: &HyprInternalState) -> Result<CompositorState> {

@@ -1,7 +1,7 @@
 use iced::{
     Background, Color, Length, Padding, Point, Rectangle, Size, Vector,
     core::{
-        Clipboard, Layout, Shell, Widget, event, keyboard, layout, mouse, overlay, renderer, touch,
+        Clipboard, Layout, Shell, Widget, event, layout, mouse, overlay, renderer, touch,
         widget::{Operation, Tree, tree},
     },
     widget::button::{Catalog, Status, Style, StyleFn},
@@ -235,7 +235,6 @@ struct State {
     is_pressed: bool,
     is_right_pressed: bool,
     is_middle_pressed: bool,
-    is_focused: bool,
 }
 
 impl<'a, Message, Theme, Renderer> Widget<Message, Theme, Renderer>
@@ -444,33 +443,6 @@ where
                     }
                 }
             }
-            event::Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) => {
-                if let Some(on_press) = self.on_press.as_ref() {
-                    let state = tree.state.downcast_mut::<State>();
-                    if state.is_focused
-                        && matches!(key, keyboard::Key::Named(keyboard::key::Named::Enter))
-                    {
-                        state.is_pressed = true;
-                        match on_press {
-                            OnPress::Message(message) => {
-                                shell.publish(message.clone());
-                            }
-                            OnPress::MessageWithPosition(on_press) => {
-                                let ui_data = ButtonUIRef {
-                                    position: Point::new(
-                                        layout.bounds().width / 2. + layout.position().x,
-                                        layout.bounds().height / 2. + layout.position().y,
-                                    ),
-                                    viewport: (viewport.width, viewport.height),
-                                };
-                                shell.publish(on_press(ui_data));
-                            }
-                        }
-                        shell.capture_event();
-                        return;
-                    }
-                }
-            }
             event::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let bounds = layout.bounds();
                 let is_over = cursor.is_over(bounds);
@@ -501,6 +473,7 @@ where
                     }
                 }
                 state.is_pressed = false;
+                state.is_right_pressed = false;
                 state.is_middle_pressed = false;
             }
             _ => {}
@@ -530,7 +503,11 @@ where
         let content_layout = layout.children().next().unwrap();
         let state = tree.state.downcast_ref::<State>();
 
-        let status = if self.on_press.is_none() && self.on_hover.is_none() {
+        let status = if self.on_press.is_none()
+            && self.on_right_press.is_none()
+            && self.on_middle_press.is_none()
+            && self.on_hover.is_none()
+        {
             Status::Disabled
         } else if state.is_hovered {
             if state.is_pressed {

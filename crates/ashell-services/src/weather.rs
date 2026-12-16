@@ -193,6 +193,9 @@ impl Weather {
 
 async fn fetch(client: &reqwest::Client, query: &WeatherQuery) -> anyhow::Result<WeatherData> {
     let place = find_place(client, &query.location, &query.language).await?;
+    if !place.latitude.is_finite() || !place.longitude.is_finite() {
+        anyhow::bail!("invalid coordinates for {}", place.city);
+    }
 
     let forecast: Forecast = client
         .get(format!(
@@ -228,9 +231,13 @@ async fn find_place(
     match location {
         WeatherLocation::City(city) => {
             let found: GeoLocations = client
-                .get(format!(
-                    "https://geocoding-api.open-meteo.com/v1/search?name={city}&count=1&language={language}&format=json"
-                ))
+                .get("https://geocoding-api.open-meteo.com/v1/search")
+                .query(&[
+                    ("name", city.as_str()),
+                    ("count", "1"),
+                    ("language", language),
+                    ("format", "json"),
+                ])
                 .send()
                 .await?
                 .error_for_status()?
@@ -245,8 +252,9 @@ async fn find_place(
                 .ok_or_else(|| anyhow!("no place named {city}"))
         }
         WeatherLocation::Current => {
+            // ipwho.is: ip-api.com's free tier is HTTP-only (HTTPS returns 403).
             let found: IpLocation = client
-                .get("http://ip-api.com/json/")
+                .get("https://ipwho.is/")
                 .send()
                 .await?
                 .error_for_status()?
@@ -282,9 +290,13 @@ async fn reverse_geocode(
     language: &str,
 ) -> anyhow::Result<Option<(String, String)>> {
     let response = client
-        .get(format!(
-            "https://nominatim.openstreetmap.org/reverse?format=json&lat={lat}&lon={lon}&accept-language={language}"
-        ))
+        .get("https://nominatim.openstreetmap.org/reverse")
+        .query(&[
+            ("format", "json"),
+            ("lat", lat.to_string().as_str()),
+            ("lon", lon.to_string().as_str()),
+            ("accept-language", language),
+        ])
         .header("User-Agent", "ashell")
         .send()
         .await?;
@@ -351,19 +363,19 @@ fn region_of(city: &str, admin1: Option<String>, country: Option<String>) -> Str
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct IpLocation {
-    lat: f32,
-    lon: f32,
+    latitude: f32,
+    longitude: f32,
     city: String,
-    region_name: String,
+    region: String,
     country: String,
 }
 
 impl From<IpLocation> for Place {
     fn from(value: IpLocation) -> Self {
         Place {
-            latitude: value.lat,
-            longitude: value.lon,
-            region: region_of(&value.city, Some(value.region_name), Some(value.country)),
+            latitude: value.latitude,
+            longitude: value.longitude,
+            region: region_of(&value.city, Some(value.region), Some(value.country)),
             city: value.city,
         }
     }
@@ -576,10 +588,10 @@ mod tests {
     #[test]
     fn a_located_place_names_its_region_unless_it_repeats() {
         let ip = |city: &str, region_name: &str| IpLocation {
-            lat: 0.0,
-            lon: 0.0,
+            latitude: 0.0,
+            longitude: 0.0,
             city: city.into(),
-            region_name: region_name.into(),
+            region: region_name.into(),
             country: "Austria".into(),
         };
 

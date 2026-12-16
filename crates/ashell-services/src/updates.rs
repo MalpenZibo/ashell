@@ -226,17 +226,24 @@ async fn update(update_cmd: &str) {
 }
 
 async fn check(check_cmd: &str, format: Format) -> Result<Vec<Update>, Option<String>> {
-    let output = Command::new("bash")
-        .arg("-c")
-        .arg(check_cmd)
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await
-        .map_err(|err| {
-            warn!("Failed to run the check for updates: {err}");
-            Some(err.to_string())
-        })?;
+    let output = tokio::time::timeout(
+        Duration::from_secs(60),
+        Command::new("bash")
+            .arg("-c")
+            .arg(check_cmd)
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .map_err(|_| {
+        warn!("The check for updates timed out after 60s");
+        Some("update check timed out after 60s".to_string())
+    })?
+    .map_err(|err| {
+        warn!("Failed to run the check for updates: {err}");
+        Some(err.to_string())
+    })?;
 
     judge(
         output.status.code(),

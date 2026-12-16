@@ -57,7 +57,8 @@ pub enum Action {
     ToggleSinksMenu,
     ToggleSourcesMenu,
     CloseMenu(SurfaceId),
-    CloseSubMenu,
+    CloseSinksSubMenu,
+    CloseSourcesSubMenu,
 }
 
 #[derive(Debug, Clone)]
@@ -111,7 +112,7 @@ pub struct SubmenuEntry {
     pub msg: Message,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SliderType {
     Sink,
     Source,
@@ -235,6 +236,18 @@ impl AudioSettings {
         }
     }
 
+    /// The submenu whose device list just became singletons, if any. Sinks
+    /// win when both collapsed at once, matching the previous early return.
+    fn stale_submenu(has_multiple_sinks: bool, has_multiple_sources: bool) -> Option<SliderType> {
+        if !has_multiple_sinks {
+            Some(SliderType::Sink)
+        } else if !has_multiple_sources {
+            Some(SliderType::Source)
+        } else {
+            None
+        }
+    }
+
     /// Consumes the pending switch if `default` is the device it was waiting for.
     fn take_switched(pending: &mut Option<(String, Instant)>, default: &str) -> bool {
         pending.take_if(|(_, requested)| requested.elapsed() > SWITCH_TIMEOUT);
@@ -269,12 +282,13 @@ impl AudioSettings {
                             crate::utils::launcher::execute_command(cmd);
                         }
 
-                        if !service.has_multiple_sinks() {
-                            return Action::CloseSubMenu;
-                        }
-
-                        if !service.has_multiple_sources() {
-                            return Action::CloseSubMenu;
+                        match Self::stale_submenu(
+                            service.has_multiple_sinks(),
+                            service.has_multiple_sources(),
+                        ) {
+                            Some(SliderType::Sink) => return Action::CloseSinksSubMenu,
+                            Some(SliderType::Source) => return Action::CloseSourcesSubMenu,
+                            None => {}
                         }
                     }
                     Action::None
@@ -719,5 +733,32 @@ impl AudioSettings {
         self.service
             .as_ref()
             .and_then(|s| s.active_source().map(|d| d.description.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AudioSettings, SliderType};
+
+    #[test]
+    fn stale_submenu_names_only_the_collapsed_side() {
+        assert_eq!(
+            AudioSettings::stale_submenu(true, true),
+            None,
+            "both still multiple: nothing to close"
+        );
+        assert_eq!(
+            AudioSettings::stale_submenu(false, true),
+            Some(SliderType::Sink)
+        );
+        assert_eq!(
+            AudioSettings::stale_submenu(true, false),
+            Some(SliderType::Source)
+        );
+        assert_eq!(
+            AudioSettings::stale_submenu(false, false),
+            Some(SliderType::Sink),
+            "sinks win when both collapsed at once"
+        );
     }
 }

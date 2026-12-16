@@ -14,7 +14,7 @@ use futures::{
     try_join,
 };
 use iwd_dbus::{IwdDbus, Passphrases};
-use log::{debug, error, info};
+use log::{debug, info};
 use password::PasswordRequests;
 use std::{
     cmp::Reverse,
@@ -580,11 +580,17 @@ impl Network {
         let network = self.clone();
 
         channel(100, |output| async move {
-            let backends = match backend_watch(&network.conn).await {
-                Ok(backends) => backends,
-                Err(err) => {
-                    error!("Failed to watch for network backends on the system bus: {err}");
-                    return;
+            let mut failing = false;
+            let backends = loop {
+                match backend_watch(&network.conn).await {
+                    Ok(backends) => break backends,
+                    Err(err) => {
+                        failed!(
+                            &mut failing,
+                            "Failed to watch for network backends on the system bus: {err}"
+                        );
+                        tokio::time::sleep(RETRY_DELAY).await;
+                    }
                 }
             };
 
