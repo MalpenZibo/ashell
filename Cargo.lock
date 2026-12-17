@@ -185,6 +185,7 @@ dependencies = [
  "i18n-embed",
  "i18n-embed-fl",
  "log",
+ "pure-rust-locales",
  "serde",
  "unic-langid",
 ]

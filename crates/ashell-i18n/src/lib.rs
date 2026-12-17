@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 
-use chrono::Locale;
+use chrono::{Datelike, Locale, NaiveDate, Weekday};
 use i18n_embed::{I18nAssets, LanguageLoader, fluent::FluentLanguageLoader};
 use log::warn;
 use serde::Deserialize;
@@ -122,6 +122,27 @@ pub fn use_localizer<R, F: FnOnce(&Localizer) -> R>(f: F) -> R {
 
 pub fn chrono_locale() -> Locale {
     use_localizer(|l| l.chrono)
+}
+
+/// The calendar's first weekday in the active locale.
+pub fn first_weekday() -> Weekday {
+    use_localizer(|l| first_weekday_from(l.chrono))
+}
+
+/// The calendar's first weekday for `locale`, from the locale data chrono
+/// itself uses.
+pub fn first_weekday_from(locale: Locale) -> Weekday {
+    let week = pure_rust_locales::locale_match!(locale => LC_TIME::WEEK);
+    let first = pure_rust_locales::locale_match!(locale => LC_TIME::FIRST_WEEKDAY);
+    // glibc counts `first_weekday` from the weekday of the date in `week[1]`.
+    let day_one = week.and_then(|w| w.get(1).copied()).unwrap_or(19971130);
+    let day_one = NaiveDate::from_ymd_opt(
+        (day_one / 10000) as i32,
+        (day_one / 100 % 100) as u32,
+        (day_one % 100) as u32,
+    )
+    .map_or(Weekday::Sun, |d| d.weekday());
+    (1..first.unwrap_or(1)).fold(day_one, |day, _| day.succ())
 }
 
 pub fn unit_system() -> UnitSystem {
@@ -294,4 +315,72 @@ fn en_us_langid() -> LanguageIdentifier {
 
 fn celsius_to_fahrenheit(cel: i32) -> i32 {
     (cel as f64 * 9.0 / 5.0 + 32.0).round() as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sunday_first_locales() {
+        for locale in [
+            Locale::en_US,
+            Locale::en_CA,
+            Locale::ja_JP,
+            Locale::ko_KR,
+            Locale::zh_TW,
+            Locale::zh_HK,
+            Locale::en_PH,
+            Locale::he_IL,
+            Locale::es_MX,
+            Locale::pt_BR,
+            Locale::en_IN,
+            Locale::en_SG,
+            Locale::th_TH,
+            Locale::id_ID,
+            Locale::en_ZA,
+            Locale::es_CO,
+            // Unset in the locale data, so it defaults to the first day
+            // counted from 1997-11-30, a Sunday.
+            Locale::en_AU,
+            Locale::POSIX,
+        ] {
+            assert_eq!(first_weekday_from(locale), Weekday::Sun, "{locale}");
+        }
+    }
+
+    #[test]
+    fn saturday_first_locales() {
+        for locale in [Locale::ar_EG, Locale::fa_IR] {
+            assert_eq!(first_weekday_from(locale), Weekday::Sat, "{locale}");
+        }
+    }
+
+    #[test]
+    fn friday_first_locales() {
+        assert_eq!(first_weekday_from(Locale::dv_MV), Weekday::Fri);
+    }
+
+    #[test]
+    fn monday_first_locales() {
+        // `pt_PT` and `is_IS` are Monday here even though CLDR lists Sunday:
+        // the value comes from the glibc locale data chrono ships.
+        for locale in [
+            Locale::en_GB,
+            Locale::de_DE,
+            Locale::fr_FR,
+            Locale::it_IT,
+            Locale::en_IE,
+            Locale::zh_CN,
+            Locale::pt_PT,
+            Locale::is_IS,
+        ] {
+            assert_eq!(first_weekday_from(locale), Weekday::Mon, "{locale}");
+        }
+    }
+
+    #[test]
+    fn modifiers_follow_the_base_locale() {
+        assert_eq!(first_weekday_from(Locale::de_AT_euro), Weekday::Mon);
+    }
 }

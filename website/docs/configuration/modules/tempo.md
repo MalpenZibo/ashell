@@ -28,6 +28,7 @@ forecast, and a seven-day outlook.
 | `weather_location`  | `enum`   | *unset*              | Determines which coordinates are queried when requesting weather data. `Current` geo-locates via IP using `ip-api.com`. Use the `City` variant to pin the module to a specific place. Use `Coordinates` to specify exact latitude and longitude. |
 | `weather_indicator` | `enum`   | `IconAndTemperature` | Determines what information about the weather is shown in the bar, valid options are `None`, `Icon`, and `IconAndTemperature`.                                                                                                                   |
 | `wind_speed_unit`   | `string` | *unset*              | Override wind speed unit for both display and API requests. Options: `"Kmh"`, `"Mph"`, `"Ms"`. When omitted, derives from locale (Metric → `Kmh`, Imperial → `Mph`). Temperature unit is not affected.                                           |
+| `first_weekday`     | `string` | *unset*              | The weekday the calendar starts with. Options: `"Monday"` through `"Sunday"`. When omitted, follows the locale (e.g. Sunday in `en-US`, Monday in `de-DE`). |
 
 The weather times in the menu follow the clock's 12/24-hour format. When the active clock format renders a 12-hour time
 in your locale, the hourly forecast shows `9 PM` and the update time `9:15 PM`. Otherwise both use `%H:%M`. Locale
@@ -40,6 +41,8 @@ The dates in the menu follow the clock's day and month order. When the clock put
 and a date that starts with the year keeps the day first. Locales that write the date with words after the numbers,
 like `ja_JP`, `ko_KR` and `zh_CN`, use their own order, so the header reads `2026年10月27日`. The day and month keep
 the clock's padding, so `%-d` drops the leading zero.
+
+The calendar starts on your locale's first weekday; `first_weekday = "Sunday"` overrides it.
 
 ### City-based weather
 
@@ -163,6 +166,7 @@ weather_indicator = "IconAndTemperature"
 # timezones = []
 # weather_location is unset by default: omit the key to run clock-only
 # wind_speed_unit is unset by default: omit the key to follow the locale
+# first_weekday is unset by default: omit the key to follow the locale
 ```
 
 :::warning
