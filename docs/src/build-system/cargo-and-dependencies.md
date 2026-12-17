@@ -40,7 +40,7 @@ The dependency is aliased as `iced` in `Cargo.toml` (`package = "iced_layershell
 | `pipewire` | 0.10 | PipeWire integration |
 | `wayland-client` | 0.31 | Wayland protocol client |
 | `wayland-protocols` | 0.32 | Wayland protocol definitions |
-| `sysinfo` | 0.39 | CPU, RAM, disk, network statistics |
+| `sysinfo` | 0.39 | CPU, RAM, disk, network statistics, through the `system_info` feature of `ashell-services` |
 | `udev` | 0.9 | Device monitoring |
 
 ### Configuration
