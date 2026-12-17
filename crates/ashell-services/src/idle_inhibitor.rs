@@ -91,7 +91,9 @@ impl IdleInhibitor {
         // mapped on an output with content.
         obj.roundtrip()?;
 
-        if !obj.data.surface_ready {
+        if obj.data.surface_ready {
+            obj.roundtrip()?;
+        } else {
             warn!(
                 "Idle inhibitor surface was not configured; inhibitor may not work on spec-compliant compositors"
             );
@@ -101,6 +103,11 @@ impl IdleInhibitor {
     }
 
     fn init_layer_surface(&mut self) {
+        if self.data.surface.is_none()
+            && let Some((compositor, _)) = &self.data.compositor
+        {
+            self.data.surface = Some(compositor.create_surface(&self.handle, ()));
+        }
         let Some(surface) = &self.data.surface else {
             return;
         };
@@ -112,7 +119,9 @@ impl IdleInhibitor {
         // Create a transparent pixel buffer so the surface has content.
         // Without a buffer, some compositors won't assign a scanout output
         // and will ignore the idle inhibitor.
-        if let Some((shm, _)) = &self.data.shm {
+        if self.data.buffer.is_none()
+            && let Some((shm, _)) = &self.data.shm
+        {
             self.data.buffer = create_transparent_buffer(shm, &self.handle);
         }
 
@@ -152,15 +161,25 @@ impl IdleInhibitor {
     }
 
     fn set_inhibit_idle(&mut self, inhibit_idle: bool) -> anyhow::Result<()> {
-        let data = &self.data;
-        let Some((idle_manager, _)) = &data.idle_manager else {
+        self.roundtrip()?;
+
+        if self.data.idle_manager.is_none() {
             warn!(target: "IdleInhibitor::set_inhibit_idle", "Tried to change idle inhibitor status without loaded idle inhibitor manager!");
             return Ok(());
-        };
+        }
 
         if inhibit_idle {
-            if data.idle_inhibitor_state.is_none() {
-                let Some(surface) = &data.surface else {
+            if !self.data.surface_ready {
+                if let Some(state) = self.data.idle_inhibitor_state.take() {
+                    state.destroy();
+                }
+                self.init_layer_surface();
+                self.roundtrip()?;
+            }
+            if self.data.idle_inhibitor_state.is_none() {
+                let (Some((idle_manager, _)), Some(surface)) =
+                    (&self.data.idle_manager, &self.data.surface)
+                else {
                     warn!(target: "IdleInhibitor::set_inhibit_idle", "Tried to change idle inhibitor status without loaded WlSurface!");
                     return Ok(());
                 };
@@ -170,9 +189,8 @@ impl IdleInhibitor {
                 self.roundtrip()?;
                 info!(target: "IdleInhibitor::set_inhibit_idle", "Idle Inhibitor was ENABLED");
             }
-        } else if let Some(state) = &self.data.idle_inhibitor_state {
+        } else if let Some(state) = self.data.idle_inhibitor_state.take() {
             state.destroy();
-            self.data.idle_inhibitor_state = None;
 
             self.roundtrip()?;
             info!(target: "IdleInhibitor::set_inhibit_idle", "Idle Inhibitor was DISABLED");
@@ -376,7 +394,11 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
                 debug!(target: "IdleInhibitor::LayerSurface", "Surface configured and committed");
             }
             zwlr_layer_surface_v1::Event::Closed => {
+                proxy.destroy();
                 state.layer_surface = None;
+                if let Some(surface) = state.surface.take() {
+                    surface.destroy();
+                }
                 state.surface_ready = false;
                 warn!(target: "IdleInhibitor::LayerSurface", "Layer surface was closed");
             }
