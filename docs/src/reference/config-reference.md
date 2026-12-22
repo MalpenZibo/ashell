@@ -346,10 +346,13 @@ Custom module fields:
 | `alert` | String (regex) | No | Regex to show alert indicator |
 
 The `listen_cmd` output must be JSON lines with `text` and `alt` fields, and
-an optional `tooltip` (plain text, `\n` for new lines) shown on hover:
+optional `tooltip` (plain text, `\n` for new lines) shown on hover and `color`
+(`#RRGGBB` or a palette reference) overriding the module's text color:
 ```json
-{"text": "50%", "alt": "volume", "tooltip": "Speakers: 50%"}
+{"text": "50%", "alt": "volume", "tooltip": "Speakers: 50%", "color": "success"}
 ```
+Omit `color` or send an empty string to use the configured color. Invalid
+color values are ignored and fall back to the configured color.
 
 Reference a custom module in the layout by its `name`:
 

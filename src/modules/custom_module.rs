@@ -1,7 +1,7 @@
 use crate::{
     components::icons::{DynamicIcon, StaticIcon, icon},
     components::{ButtonUIRef, position_button},
-    config::{CustomModuleDef, ModuleName},
+    config::{ColorRef, CustomModuleDef, ModuleName},
     theme::{transparent_button_style, use_theme},
     utils::launcher::execute_command,
 };
@@ -19,7 +19,7 @@ use iced::{
     },
 };
 use log::{error, info, warn};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::value::StrDeserializer};
 use std::process::Stdio;
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -38,6 +38,34 @@ pub struct CustomListenData {
     pub text: Option<String>,
     #[serde(default)]
     pub tooltip: Option<String>,
+    /// Optional foreground color; see [`ColorRef`] for the accepted forms.
+    #[serde(default, deserialize_with = "deserialize_optional_color")]
+    pub color: Option<ColorRef>,
+}
+
+fn deserialize_optional_color<'de, D>(deserializer: D) -> Result<Option<ColorRef>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let Some(value) = value.as_str() else {
+        warn!("Ignoring non-string custom module color: {value}");
+        return Ok(None);
+    };
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    match ColorRef::deserialize(StrDeserializer::<D::Error>::new(value)) {
+        Ok(color) => Ok(Some(color)),
+        Err(e) => {
+            warn!("Ignoring invalid custom module color `{value}`: {e}");
+            Ok(None)
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -282,6 +310,17 @@ impl Custom {
             }
         };
 
+        let content: Element<'_, Message> = if let Some(color) = self.data.color {
+            container(content)
+                .style(move |theme: &Theme| container::Style {
+                    text_color: Some(color.color(theme)),
+                    ..container::Style::default()
+                })
+                .into()
+        } else {
+            content
+        };
+
         if self.tooltip().is_some() {
             position_button(content)
                 .width(Length::Shrink)
@@ -384,6 +423,8 @@ impl Custom {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{PaletteColor, Shade};
+    use hex_color::HexColor;
 
     fn probe() -> Custom {
         let config = toml::from_str("name = \"probe\"\ntype = \"Text\"")
@@ -396,7 +437,47 @@ mod tests {
             alt: String::new(),
             text: None,
             tooltip: tooltip.map(str::to_owned),
+            color: None,
         })
+    }
+
+    #[test]
+    fn parses_optional_color() {
+        let hex: CustomListenData =
+            serde_json::from_str(r##"{"alt":"","color":"#ff0000"}"##).unwrap();
+        assert_eq!(hex.color, Some(ColorRef::Hex(HexColor::rgb(0xff, 0, 0))));
+
+        let palette: CustomListenData =
+            serde_json::from_str(r#"{"alt":"","color":"success"}"#).unwrap();
+        assert_eq!(
+            palette.color,
+            Some(ColorRef::Palette(PaletteColor::Success(Shade::Base)))
+        );
+    }
+
+    #[test]
+    fn empty_or_missing_color_is_unset() {
+        for json in [
+            r#"{"alt":""}"#,
+            r#"{"alt":"","color":null}"#,
+            r#"{"alt":"","color":""}"#,
+            r#"{"alt":"","color":"  "}"#,
+        ] {
+            let data: CustomListenData = serde_json::from_str(json).unwrap();
+            assert_eq!(data.color, None, "for {json}");
+        }
+    }
+
+    #[test]
+    fn invalid_or_non_string_color_is_ignored() {
+        let invalid: CustomListenData =
+            serde_json::from_str(r#"{"alt":"","text":"ok","color":"nope"}"#).unwrap();
+        assert_eq!(invalid.color, None);
+        assert_eq!(invalid.text.as_deref(), Some("ok"));
+
+        let non_string: CustomListenData =
+            serde_json::from_str(r#"{"alt":"","color":123}"#).unwrap();
+        assert_eq!(non_string.color, None);
     }
 
     /// The hover button only exists while there is a tooltip, so dropping the
@@ -426,6 +507,7 @@ mod tests {
                 alt: String::new(),
                 text: Some("recording".to_owned()),
                 tooltip: Some("line".to_owned()),
+                color: None,
             })),
             Action::None
         ));
@@ -434,6 +516,7 @@ mod tests {
                 alt: String::new(),
                 text: Some(String::new()),
                 tooltip: Some("line".to_owned()),
+                color: None,
             })),
             Action::CloseAllTooltipMenus
         ));
@@ -456,6 +539,7 @@ mod tests {
             alt: alt.to_owned(),
             text: text.map(str::to_owned),
             tooltip: None,
+            color: None,
         }));
     }
 
