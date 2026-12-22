@@ -26,7 +26,8 @@
         pkgs = import nixpkgs {
           inherit system overlays;
         };
-        craneLib = crane.mkLib pkgs;
+        # Build with the pinned toolchain, not the rustc of the nixpkgs input.
+        craneLib = (crane.mkLib pkgs).overrideToolchain (p: p.rust-bin.stable.latest.default);
         rustToolchain = pkgs.rust-bin.stable.latest;
         buildInputs = with pkgs; [
           rustToolchain.default
