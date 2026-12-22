@@ -20,6 +20,9 @@
 use zbus::proxy;
 #[proxy(interface = "net.connman.iwd.Station", assume_defaults = true)]
 pub trait Station {
+    /// Disconnect method
+    fn disconnect(&self) -> zbus::Result<()>;
+
     /// `GetOrderedNetworks` method
     fn get_ordered_networks(&self) -> zbus::Result<Vec<(zbus::OwnedObjectPath, i16)>>;
 

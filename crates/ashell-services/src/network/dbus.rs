@@ -15,6 +15,7 @@ use futures::{
 use log::{debug, warn};
 use std::{
     collections::{HashMap, HashSet},
+    net::Ipv4Addr,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 use zbus::{
@@ -28,6 +29,7 @@ const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
 const WIRELESS_DEVICE: &str = "org.freedesktop.NetworkManager.Device.Wireless";
 const ACCESS_POINT: &str = "org.freedesktop.NetworkManager.AccessPoint";
 const ACTIVE_CONNECTION: &str = "org.freedesktop.NetworkManager.Connection.Active";
+const IP4_CONFIG: &str = "org.freedesktop.NetworkManager.IP4Config";
 const CONNECTION: &str = "org.freedesktop.NetworkManager.Settings.Connection";
 
 const MANAGER_PATH: &str = "/org/freedesktop/NetworkManager";
@@ -197,7 +199,14 @@ impl NetworkBackend for NetworkDbus<'_> {
             conn,
             NETWORK_MANAGER,
             MANAGER_PATH,
-            &[MANAGER, SETTINGS, WIRELESS_DEVICE, ACCESS_POINT],
+            &[
+                MANAGER,
+                SETTINGS,
+                WIRELESS_DEVICE,
+                ACCESS_POINT,
+                ACTIVE_CONNECTION,
+                IP4_CONFIG,
+            ],
         )
         .await?;
         let pending_scans = self.pending_scans.clone();
@@ -399,6 +408,44 @@ impl NetworkBackend for NetworkDbus<'_> {
         Ok(())
     }
 
+    async fn disconnect_wifi(&self, ssid: &str) -> anyhow::Result<()> {
+        let objects = self.objects().await?;
+
+        for connection in active_wifi_connections(&objects, manager(&objects)?, ssid) {
+            debug!("Deactivating Wi-Fi '{ssid}': {connection:?}");
+            self.nm.deactivate_connection(connection).await?;
+        }
+
+        Ok(())
+    }
+
+    async fn forget_wifi(&self, ssid: &str) -> anyhow::Result<()> {
+        let objects = self.objects().await?;
+
+        let paths = saved_connections(&objects)?;
+
+        // One that can't be read, e.g. a profile other users own, or deleted
+        // must not keep the others
+        let deleted = join_all(paths.iter().map(|path| async move {
+            let profile = connection_settings(self.nm.inner().connection(), path).await?;
+            let settings = match profile.get_settings().await {
+                Ok(settings) => settings,
+                Err(err) => {
+                    debug!("Not forgetting {path}, its settings can't be read: {err}");
+                    return Ok(());
+                }
+            };
+            if client_connection_ssid(&settings).as_deref() == Some(ssid) {
+                debug!("Deleting the profile of '{ssid}': {path}");
+                profile.delete().await?;
+            }
+            Ok(())
+        }))
+        .await;
+
+        Ok(deleted.into_iter().collect::<Result<()>>()?)
+    }
+
     async fn toggle_vpn(&self, vpn: &Vpn) -> anyhow::Result<()> {
         let objects = self.objects().await?;
         let active_connections = active_connections(&objects, manager(&objects)?);
@@ -435,6 +482,9 @@ fn event(signal: &PropertiesChanged, pending_scans: &PendingScans) -> Option<Eve
             Some(Event::Changed)
         }
         SETTINGS if changed(&["Connections"]) => Some(Event::Changed),
+        // The addresses come after the connection is listed
+        ACTIVE_CONNECTION if changed(&["Ip4Config"]) => Some(Event::Changed),
+        IP4_CONFIG if changed(&["AddressData"]) => Some(Event::Changed),
         WIRELESS_DEVICE => {
             if changed(&["LastScan"])
                 && let Some(path) = signal.message().header().path()
@@ -742,7 +792,7 @@ fn access_points(
             let Some(ap) = interface(objects, &path, ACCESS_POINT) else {
                 continue;
             };
-            let ssid = String::from_utf8_lossy(&list::<u8>(ap, "Ssid")).into_owned();
+            let ssid = access_point_ssid(ap);
             // Hidden networks have no SSID to show
             let (false, Some(strength)) = (ssid.is_empty(), property::<u8>(ap, "Strength")) else {
                 continue;
@@ -786,6 +836,7 @@ fn active_connections(objects: &ManagedObjects, manager: &Properties) -> Vec<Act
             continue;
         }
 
+        let ipv4 = ipv4(objects, connection);
         for device_path in list::<OwnedObjectPath>(connection, "Devices") {
             let Some(device) = interface(objects, &device_path, DEVICE) else {
                 continue;
@@ -793,19 +844,18 @@ fn active_connections(objects: &ManagedObjects, manager: &Properties) -> Vec<Act
 
             match device_type(device) {
                 DeviceType::Ethernet => {
-                    info.push(ActiveConnectionInfo::Wired { name: name.clone() })
+                    info.push(ActiveConnectionInfo::Wired {
+                        name: name.clone(),
+                        ipv4,
+                    });
                 }
                 DeviceType::Wifi => {
-                    let access_point = interface(objects, &device_path, WIRELESS_DEVICE)
-                        .and_then(|wireless| object_property(wireless, "ActiveAccessPoint"))
-                        .and_then(|ap| interface(objects, &ap, ACCESS_POINT));
-
-                    if let Some(access_point) = access_point {
+                    if let Some(access_point) = active_access_point(objects, &device_path) {
                         info.push(ActiveConnectionInfo::WiFi {
-                            name: String::from_utf8_lossy(&list::<u8>(access_point, "Ssid"))
-                                .into_owned(),
+                            name: access_point_ssid(access_point),
                             strength: property(access_point, "Strength").unwrap_or_default(),
                             frequency: property(access_point, "Frequency").unwrap_or_default(),
+                            ipv4,
                         });
                     }
                 }
@@ -835,6 +885,57 @@ fn active_connections(objects: &ManagedObjects, manager: &Properties) -> Vec<Act
     });
 
     info
+}
+
+fn access_point_ssid(access_point: &Properties) -> String {
+    String::from_utf8_lossy(&list::<u8>(access_point, "Ssid")).into_owned()
+}
+
+/// The access point the wireless device at `device_path` is connected through.
+fn active_access_point<'a>(
+    objects: &'a ManagedObjects,
+    device_path: &OwnedObjectPath,
+) -> Option<&'a Properties> {
+    let wireless = interface(objects, device_path, WIRELESS_DEVICE)?;
+    interface(
+        objects,
+        &object_property(wireless, "ActiveAccessPoint")?,
+        ACCESS_POINT,
+    )
+}
+
+/// The active connections through an access point of `ssid`, by path.
+fn active_wifi_connections(
+    objects: &ManagedObjects,
+    manager: &Properties,
+    ssid: &str,
+) -> Vec<OwnedObjectPath> {
+    list::<OwnedObjectPath>(manager, "ActiveConnections")
+        .into_iter()
+        .filter(|path| {
+            interface(objects, path, ACTIVE_CONNECTION).is_some_and(|connection| {
+                // A VPN lists the device it runs over
+                !property::<bool>(connection, "Vpn").unwrap_or_default()
+                    && list::<OwnedObjectPath>(connection, "Devices")
+                        .iter()
+                        .filter_map(|device| active_access_point(objects, device))
+                        .any(|access_point| access_point_ssid(access_point) == ssid)
+            })
+        })
+        .collect()
+}
+
+/// The first IPv4 address of an active connection, once it has one.
+fn ipv4(objects: &ManagedObjects, connection: &Properties) -> Option<Ipv4Addr> {
+    let config = interface(
+        objects,
+        &object_property(connection, "Ip4Config")?,
+        IP4_CONFIG,
+    )?;
+    let addresses = list::<Properties>(config, "AddressData");
+    property::<&str>(addresses.first()?, "address")?
+        .parse()
+        .ok()
 }
 
 async fn connection_settings<'a>(
@@ -1106,6 +1207,8 @@ pub trait WirelessDevice {
 trait ConnectionSettings {
     fn update(&self, settings: HashMap<String, HashMap<String, OwnedVariant>>) -> Result<()>;
 
+    fn delete(&self) -> Result<()>;
+
     fn get_settings(&self) -> Result<HashMap<String, HashMap<String, OwnedVariant>>>;
 
     /// Gated by polkit rather than `*-flags`, so it returns secrets even when `psk-flags` is set.
@@ -1172,6 +1275,138 @@ mod tests {
 
     fn path(path: &str) -> OwnedObjectPath {
         OwnedObjectPath::try_from(path).unwrap()
+    }
+
+    fn value<'a>(value: impl Into<Variant<'a>>) -> OwnedVariant {
+        OwnedVariant::try_from(value.into()).unwrap()
+    }
+
+    fn properties<const N: usize>(entries: [(&str, OwnedVariant); N]) -> Properties {
+        entries
+            .map(|(name, value)| (name.to_string(), value))
+            .into()
+    }
+
+    /// A Wi-Fi device on "MyNet" with an address, a VPN over it, and a cable
+    /// still waiting for an address.
+    fn connected() -> ManagedObjects {
+        let paths = |paths: &[&'static str]| {
+            value(
+                paths
+                    .iter()
+                    .map(|path| object_path(path))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let address = |address: &str| properties([("address", value(address))]);
+        let objects = [
+            (
+                MANAGER_PATH,
+                MANAGER,
+                properties([("ActiveConnections", paths(&["/vpn", "/wifi", "/wired"]))]),
+            ),
+            (
+                "/vpn",
+                ACTIVE_CONNECTION,
+                properties([
+                    ("Id", value("Office")),
+                    ("Vpn", value(true)),
+                    ("Connection", value(path("/s/1"))),
+                    ("Devices", paths(&["/dev/wlan"])),
+                ]),
+            ),
+            (
+                "/wifi",
+                ACTIVE_CONNECTION,
+                properties([
+                    ("Id", value("My profile")),
+                    ("Devices", paths(&["/dev/wlan"])),
+                    ("Ip4Config", value(path("/ip4/1"))),
+                ]),
+            ),
+            (
+                "/wired",
+                ACTIVE_CONNECTION,
+                properties([
+                    ("Id", value("Cable")),
+                    ("Devices", paths(&["/dev/eth"])),
+                    ("Ip4Config", value(path("/"))),
+                ]),
+            ),
+            (
+                "/dev/wlan",
+                DEVICE,
+                properties([("DeviceType", value(2u32))]),
+            ),
+            (
+                "/dev/eth",
+                DEVICE,
+                properties([("DeviceType", value(1u32))]),
+            ),
+            (
+                "/ap/1",
+                ACCESS_POINT,
+                properties([
+                    ("Ssid", value(b"MyNet".to_vec())),
+                    ("Strength", value(70u8)),
+                    ("Frequency", value(5180u32)),
+                ]),
+            ),
+            (
+                "/ip4/1",
+                IP4_CONFIG,
+                properties([(
+                    "AddressData",
+                    value(vec![address("192.168.1.20"), address("10.0.0.5")]),
+                )]),
+            ),
+        ];
+        let mut objects: ManagedObjects = objects
+            .into_iter()
+            .map(|(at, interface, properties)| {
+                (
+                    path(at),
+                    HashMap::from([(interface.to_string(), properties)]),
+                )
+            })
+            .collect();
+        objects.get_mut(&path("/dev/wlan")).unwrap().insert(
+            WIRELESS_DEVICE.to_string(),
+            properties([("ActiveAccessPoint", value(path("/ap/1")))]),
+        );
+        objects
+    }
+
+    #[test]
+    fn active_connections_carry_their_first_address_once_they_have_one() {
+        let objects = connected();
+        let info = active_connections(&objects, manager(&objects).unwrap());
+
+        assert_eq!(
+            info[1..],
+            [
+                ActiveConnectionInfo::Wired {
+                    name: "Cable".to_string(),
+                    ipv4: None,
+                },
+                ActiveConnectionInfo::WiFi {
+                    name: "MyNet".to_string(),
+                    strength: 70,
+                    frequency: 5180,
+                    ipv4: Some(Ipv4Addr::new(192, 168, 1, 20)),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_active_connection_of_an_ssid_is_not_the_vpn_over_it() {
+        let objects = connected();
+        let of = |ssid| active_wifi_connections(&objects, manager(&objects).unwrap(), ssid);
+
+        assert_eq!(of("MyNet"), [path("/wifi")]);
+        // The profile's name isn't the SSID
+        assert!(of("My profile").is_empty());
     }
 
     fn settings_error() -> zbus::Error {

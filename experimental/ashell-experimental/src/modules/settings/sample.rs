@@ -71,6 +71,7 @@ pub fn network() -> NetworkState {
                     name: "Home".into(),
                     strength: 72,
                     frequency: 5180,
+                    ipv4: None,
                 },
                 ActiveConnectionInfo::Vpn {
                     name: "Work".into(),

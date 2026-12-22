@@ -20,6 +20,7 @@ use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
     mem::{replace, take},
+    net::Ipv4Addr,
     pin::pin,
     sync::Arc,
 };
@@ -181,6 +182,12 @@ pub enum NetworkCommand {
         password: Option<Redacted<String>>,
         connect_once: bool,
     },
+    /// Leaves the Wi-Fi network with this SSID, keeping its saved profile.
+    /// Does nothing when it isn't in use.
+    DisconnectWiFi(String),
+    /// Deletes every saved profile that joins the network with this SSID,
+    /// which also leaves it when it is in use.
+    ForgetWiFi(String),
     ToggleVpn(Vpn),
 }
 
@@ -266,11 +273,14 @@ impl Band {
 pub enum ActiveConnectionInfo {
     Wired {
         name: String,
+        ipv4: Option<Ipv4Addr>,
     },
     WiFi {
         name: String,
         strength: u8,
         frequency: u32,
+        /// Always `None` with iwd, which doesn't expose it.
+        ipv4: Option<Ipv4Addr>,
     },
     Vpn {
         name: String,
@@ -294,6 +304,7 @@ pub struct ActiveWifi<'a> {
     pub name: &'a str,
     pub strength: u8,
     pub frequency: u32,
+    pub ipv4: Option<Ipv4Addr>,
 }
 
 impl ActiveWifi<'_> {
@@ -339,10 +350,12 @@ impl NetworkData {
                 name,
                 strength,
                 frequency,
+                ipv4,
             } => Some(ActiveWifi {
                 name,
                 strength: *strength,
                 frequency: *frequency,
+                ipv4: *ipv4,
             }),
             _ => None,
         })
@@ -420,6 +433,10 @@ trait NetworkBackend: Sync {
         password: Option<Redacted<String>>,
         connect_once: bool,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
+
+    fn disconnect_wifi(&self, ssid: &str) -> impl Future<Output = anyhow::Result<()>> + Send;
+
+    fn forget_wifi(&self, ssid: &str) -> impl Future<Output = anyhow::Result<()>> + Send;
 
     /// Disconnects `vpn` when it's active, connects it otherwise.
     fn toggle_vpn(&self, vpn: &Vpn) -> impl Future<Output = anyhow::Result<()>> + Send;
@@ -843,6 +860,8 @@ async fn run(backend: &impl NetworkBackend, command: NetworkCommand) -> anyhow::
                 .select_access_point(&access_point, password, connect_once)
                 .await
         }
+        NetworkCommand::DisconnectWiFi(ssid) => backend.disconnect_wifi(&ssid).await,
+        NetworkCommand::ForgetWiFi(ssid) => backend.forget_wifi(&ssid).await,
         NetworkCommand::ToggleVpn(vpn) => backend.toggle_vpn(&vpn).await,
     }
 }
@@ -1144,6 +1163,7 @@ mod tests {
                 name: "HomeNet".to_string(),
                 strength: 80,
                 frequency: 5180,
+                ipv4: None,
             },
         ];
         data.known_connections = vec![KnownConnection::AccessPoint(home_net())];
@@ -1198,11 +1218,13 @@ mod tests {
         data.active_connections = vec![
             ActiveConnectionInfo::Wired {
                 name: "Cable".to_string(),
+                ipv4: None,
             },
             ActiveConnectionInfo::WiFi {
                 name: "HomeNet".to_string(),
                 strength: 80,
                 frequency: 5180,
+                ipv4: Some(Ipv4Addr::new(192, 168, 1, 20)),
             },
         ];
 
@@ -1212,6 +1234,7 @@ mod tests {
                 name: "HomeNet",
                 strength: 80,
                 frequency: 5180,
+                ipv4: Some(Ipv4Addr::new(192, 168, 1, 20)),
             })
         );
     }
