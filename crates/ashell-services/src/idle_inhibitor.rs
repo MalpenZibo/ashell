@@ -173,7 +173,9 @@ impl IdleInhibitor {
                 if let Some(state) = self.data.idle_inhibitor_state.take() {
                     state.destroy();
                 }
-                self.init_layer_surface();
+                if self.data.layer_surface.is_none() {
+                    self.init_layer_surface();
+                }
                 self.roundtrip()?;
             }
             if self.data.idle_inhibitor_state.is_none() {
