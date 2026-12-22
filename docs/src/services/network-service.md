@@ -23,8 +23,8 @@ crates/ashell-services/src/network/
 Like the other `ashell-services` services (see [Service Traits](service-traits.md)):
 
 - `Network::connect()` opens the system bus connection. It fails only when there is no system bus.
-- `updates()` yields a `NetworkData` snapshot as soon as it is subscribed, then a fresh one on every change, or `None` while no backend runs: the backend in use, access points (one per SSID, strongest first), active and known connections, whether Wi-Fi is on, connectivity and whether a scan is running.
-- `execute(NetworkCommand)` scans, toggles Wi-Fi and VPNs, and joins access points. Toggles read the current state from the backend, and their effect arrives through `updates()`.
+- `updates()` yields a `NetworkData` snapshot as soon as it is subscribed, then a fresh one on every change, or `None` while no backend runs: the backend in use, access points (one per SSID, strongest first), active and known connections (an active Wi-Fi or wired one with its first IPv4 address, once it has one; never with IWD, which doesn't expose it), whether Wi-Fi is on, connectivity and whether a scan is running.
+- `execute(NetworkCommand)` scans, toggles Wi-Fi and VPNs, joins access points, and leaves or forgets a Wi-Fi network by SSID. Forgetting deletes every saved profile that joins it as a client (hotspot profiles with the same SSID stay) and leaves it when it is in use. Toggles read the current state from the backend, and their effect arrives through `updates()`.
 - `read_psk(ssid)` reads the passphrase of the Wi-Fi network in use to share it (NetworkManager only, see `NetworkData::can_read_psk()`), and `PskOutcome::wifi_uri(ssid)` writes the `WIFI:` URI its QR code carries.
 - `password_requests()` yields the Wi-Fi passphrases NetworkManager or IWD wait for, and `reply_password(id, PasswordReply)` ends one (see [Password Requests](#password-requests)).
 - Request ids come from the handle. A test that builds a `PasswordRequest` itself enables the `testing` feature, in its dev-dependencies only, for `PasswordRequestId::for_tests(u64)`.
@@ -92,6 +92,8 @@ Closing the menu without answering cancels the request shown, and only that one:
 
 - List available WiFi networks
 - Connect to WiFi networks (with an optional password)
+- Disconnect from a WiFi network, and forget a saved one
+- IPv4 address of the Wi-Fi and wired connections (NetworkManager only)
 - Ask for the passphrase NetworkManager or IWD needs to join a network
 - Enable/disable WiFi
 - WiFi network scanning
@@ -117,5 +119,6 @@ The IWD integration includes a comprehensive set of D-Bus proxy definitions, one
 |-----------|---------|
 | `net.connman.iwd.Station` | WiFi station management |
 | `net.connman.iwd.Network` | Network connection control |
+| `net.connman.iwd.KnownNetwork` | Saved network removal |
 | `net.connman.iwd.Device` | Wireless device control |
 | `net.connman.iwd.Adapter` | Physical adapter properties |

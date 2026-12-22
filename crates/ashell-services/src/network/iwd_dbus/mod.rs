@@ -1,5 +1,6 @@
 pub mod adapter;
 pub mod agent_manager;
+pub mod known_network;
 pub mod network;
 pub mod station;
 
@@ -33,6 +34,7 @@ use zbus::{
 
 use adapter::AdapterProxy;
 use agent_manager::AgentManagerProxy;
+use known_network::KnownNetworkProxy;
 use network::NetworkProxy;
 use station::StationProxy;
 
@@ -160,6 +162,7 @@ impl NetworkBackend for IwdDbus<'_> {
                     name: ssid.to_owned(),
                     strength,
                     frequency: 0,
+                    ipv4: None,
                 });
             }
             // Known networks have a KnownNetwork object
@@ -341,6 +344,43 @@ impl NetworkBackend for IwdDbus<'_> {
         self.passphrases.lock().remove(&ap.path);
 
         Ok(result?)
+    }
+
+    async fn disconnect_wifi(&self, ssid: &str) -> anyhow::Result<()> {
+        let objects = self.objects().await?;
+
+        for (path, station) in with_interface(&objects, STATION) {
+            let network = object_property(station, "ConnectedNetwork")
+                .and_then(|network| interface(&objects, &network, NETWORK));
+            if network.and_then(|network| property::<&str>(network, "Name")) == Some(ssid) {
+                self.station(path).await?.disconnect().await?;
+            }
+        }
+
+        Ok(())
+    }
+
+    async fn forget_wifi(&self, ssid: &str) -> anyhow::Result<()> {
+        let objects = self.objects().await?;
+
+        // The same SSID is known once per security type: try them all
+        let forgotten = join_all(
+            with_interface(&objects, KNOWN_NETWORK)
+                .filter(|(_, known)| property::<&str>(known, "Name") == Some(ssid))
+                .map(|(path, _)| async move {
+                    KnownNetworkProxy::builder(self.manager.inner().connection())
+                        .destination(IWD)
+                        .path(path)
+                        .cache_properties(CacheProperties::No)
+                        .build()
+                        .await?
+                        .forget()
+                        .await
+                }),
+        )
+        .await;
+
+        Ok(forgotten.into_iter().collect::<zbus::Result<()>>()?)
     }
 
     async fn toggle_vpn(&self, _vpn: &Vpn) -> anyhow::Result<()> {
