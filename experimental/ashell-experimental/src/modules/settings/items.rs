@@ -701,7 +701,9 @@ impl Link {
             .active_connections
             .iter()
             .find_map(|connection| match connection {
-                ActiveConnectionInfo::Wired { name } => Some(Link::Wired { name: name.clone() }),
+                ActiveConnectionInfo::Wired { name, .. } => {
+                    Some(Link::Wired { name: name.clone() })
+                }
                 ActiveConnectionInfo::WiFi { name, strength, .. } if !airplane => {
                     Some(Link::Wifi {
                         name: name.clone(),
@@ -1083,6 +1085,7 @@ warn_threshold = 0"#,
 
         data.active_connections.push(ActiveConnectionInfo::Wired {
             name: "Dock".into(),
+            ipv4: None,
         });
         assert_eq!(
             Link::of(&data, true),
