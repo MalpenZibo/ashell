@@ -3,17 +3,19 @@ use super::types::{
     CompositorState, CompositorWorkspace,
 };
 use crate::services::{ServiceEvent, compositor::CompositorService};
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use hyprland::{
     data::{Client, Clients, Devices, Monitors, Workspace, Workspaces},
     dispatch::{Dispatch, DispatchType, WorkspaceIdentifierWithSpecial},
-    event_listener::AsyncEventListener,
     prelude::*,
 };
 use itertools::Itertools;
-use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
-use tokio::sync::{RwLock, broadcast};
+use std::{collections::HashMap, env, io, path::PathBuf, sync::OnceLock};
+use tokio::{
+    io::{AsyncBufRead, AsyncBufReadExt, BufReader},
+    net::UnixStream,
+    sync::broadcast,
+};
 
 /// Cached result of a successful [`detect_lua_config`] probe. Hyprland picks
 /// its config provider once at startup, so the answer stays valid for the
@@ -207,91 +209,93 @@ struct HyprInternalState {
     submap: String,
 }
 
+const INSTANCE_SIGNATURE: &str = "HYPRLAND_INSTANCE_SIGNATURE";
+
 pub fn is_available() -> bool {
-    const IPC_ENV_VAR: &str = "HYPRLAND_INSTANCE_SIGNATURE";
-    std::env::var_os(IPC_ENV_VAR).is_some()
+    env::var_os(INSTANCE_SIGNATURE).is_some()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum HyprEvent {
+    Refresh,
+    Submap(String),
+}
+
+async fn read_event(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    line: &mut Vec<u8>,
+) -> io::Result<Option<HyprEvent>> {
+    loop {
+        line.clear();
+        // Socket reads may split events. Wait for the newline, and don't decode
+        // title payloads: Hyprland can truncate them in the middle of a UTF-8 character.
+        reader.read_until(b'\n', line).await?;
+        let Some(event) = line.strip_suffix(b"\n") else {
+            return Ok(None);
+        };
+        let Some(separator) = event.windows(2).position(|pair| pair == b">>") else {
+            continue;
+        };
+        // The command socket supplies the state, so we only need event names
+        // (and the submap name). activewindowv2 alone covers active-window updates.
+        match &event[..separator] {
+            b"createworkspacev2"
+            | b"workspacev2"
+            | b"destroyworkspacev2"
+            | b"moveworkspacev2"
+            | b"activespecial"
+            | b"focusedmon"
+            | b"closewindow"
+            | b"openwindow"
+            | b"movewindowv2"
+            | b"activewindowv2"
+            | b"activelayout" => {
+                return Ok(Some(HyprEvent::Refresh));
+            }
+            b"submap" => {
+                let name = String::from_utf8_lossy(&event[separator + 2..]);
+                return Ok(Some(HyprEvent::Submap(name.into_owned())));
+            }
+            _ => {}
+        }
+    }
 }
 
 pub async fn run_listener(tx: &broadcast::Sender<ServiceEvent<CompositorService>>) -> Result<()> {
-    // copying this strategy from how niri's IPC works
-    let internal_state = Arc::new(RwLock::new(HyprInternalState::default()));
-
-    // Initial fetch
-    {
-        let state_guard = internal_state.read().await;
-
-        match fetch_full_state(&state_guard) {
-            Ok(state) => {
-                let _ = tx.send(ServiceEvent::Update(CompositorEvent::StateChanged(
-                    Box::new(state),
-                )));
-            }
-            Err(e) => {
-                log::error!("Failed to fetch initial compositor state: {}", e);
-            }
-        }
-    }
-
-    let mut listener = AsyncEventListener::new();
-
-    macro_rules! add_refresh_handler {
-        ($method:ident) => {
-            listener.$method({
-                let tx = tx.clone();
-                let internal_state = Arc::clone(&internal_state);
-                move |_| {
-                    let tx = tx.clone();
-                    let internal_state = Arc::clone(&internal_state);
-                    Box::pin(async move {
-                        let state_guard = internal_state.read().await;
-                        if let Ok(state) = fetch_full_state(&*state_guard) {
-                            let _ = tx.send(ServiceEvent::Update(CompositorEvent::StateChanged(
-                                Box::new(state),
-                            )));
-                        }
-                    })
-                }
-            });
-        };
-    }
-
-    add_refresh_handler!(add_workspace_added_handler);
-    add_refresh_handler!(add_workspace_changed_handler);
-    add_refresh_handler!(add_workspace_deleted_handler);
-    add_refresh_handler!(add_workspace_moved_handler);
-    add_refresh_handler!(add_changed_special_handler);
-    add_refresh_handler!(add_special_removed_handler);
-    add_refresh_handler!(add_active_monitor_changed_handler);
-
-    add_refresh_handler!(add_window_closed_handler);
-    add_refresh_handler!(add_window_opened_handler);
-    add_refresh_handler!(add_window_moved_handler);
-    add_refresh_handler!(add_active_window_changed_handler);
-
-    add_refresh_handler!(add_layout_changed_handler);
-
-    // custom refresh handler that takes the changed value as the submap
-    listener.add_sub_map_changed_handler({
-        let tx = tx.clone();
-        move |new_submap| {
-            let tx = tx.clone();
-            let internal_state = Arc::clone(&internal_state);
-            Box::pin(async move {
-                let mut state_guard = internal_state.write().await;
-                state_guard.submap = new_submap;
-                if let Ok(state) = fetch_full_state(&state_guard) {
-                    let _ = tx.send(ServiceEvent::Update(CompositorEvent::StateChanged(
-                        Box::new(state),
-                    )));
-                }
-            })
-        }
-    });
-
-    listener
-        .start_listener_async()
+    let runtime_dir = env::var_os("XDG_RUNTIME_DIR").map_or_else(
+        || PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() })),
+        PathBuf::from,
+    );
+    let signature = env::var(INSTANCE_SIGNATURE).context("Missing Hyprland instance signature")?;
+    let path = runtime_dir
+        .join("hypr")
+        .join(signature)
+        .join(".socket2.sock");
+    let stream = UnixStream::connect(&path)
         .await
-        .map_err(|e| anyhow::anyhow!(e))
+        .with_context(|| format!("Failed to connect to {}", path.display()))?;
+    let mut reader = BufReader::new(stream);
+    let mut line = Vec::new();
+
+    let refresh = |internal_state: &HyprInternalState| {
+        fetch_full_state(internal_state).map(|state| {
+            let _ = tx.send(ServiceEvent::Update(CompositorEvent::StateChanged(
+                Box::new(state),
+            )));
+        })
+    };
+    let mut internal_state = HyprInternalState::default();
+    if let Err(e) = refresh(&internal_state) {
+        log::error!("Failed to fetch initial compositor state: {e}");
+    }
+
+    while let Some(event) = read_event(&mut reader, &mut line).await? {
+        if let HyprEvent::Submap(name) = event {
+            internal_state.submap = name;
+        }
+        let _ = refresh(&internal_state);
+    }
+    Ok(())
 }
 
 fn fetch_full_state(internal_state: &HyprInternalState) -> Result<CompositorState> {
@@ -389,7 +393,31 @@ fn fetch_full_state(internal_state: &HyprInternalState) -> Result<CompositorStat
 
 #[cfg(test)]
 mod tests {
-    use super::escape_lua_string;
+    use super::{HyprEvent, escape_lua_string, read_event};
+    use tokio::io::BufReader;
+
+    #[tokio::test]
+    async fn fragmented_title_does_not_stop_compositor_updates() {
+        let mut events = b"windowtitle>>abc\nwindowtitlev2>>abc,".to_vec();
+        events.extend_from_slice(&[b'x'; 1000]);
+        events.extend_from_slice(b"\xf0\x9f\nactivewindowv2>>abc\nsubmap>>resize\nsubmap>>\n");
+        let mut reader = BufReader::with_capacity(1024, events.as_slice());
+        let mut line = Vec::new();
+
+        assert_eq!(
+            read_event(&mut reader, &mut line).await.unwrap(),
+            Some(HyprEvent::Refresh)
+        );
+        assert_eq!(
+            read_event(&mut reader, &mut line).await.unwrap(),
+            Some(HyprEvent::Submap("resize".into()))
+        );
+        assert_eq!(
+            read_event(&mut reader, &mut line).await.unwrap(),
+            Some(HyprEvent::Submap(String::new()))
+        );
+        assert_eq!(read_event(&mut reader, &mut line).await.unwrap(), None);
+    }
 
     #[test]
     fn quotes_and_backslashes_are_escaped() {
