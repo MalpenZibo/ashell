@@ -32,7 +32,8 @@ Services are the backend layer of ashell. They manage communication with system 
 tray and the workspaces module to turn an identifier into a displayable icon.
 Given a name, the `ashell-services` crate resolves the path of an image or SVG
 file via the XDG icon theme, then a `.desktop` index (by `StartupWMClass` and
-file name), then a fuzzy/prefix match against the installed icon set.
+file name), then the installed icon set: first a name that differs only in case
+and separators, then a fuzzy match.
 Notifications use only the theme lookup, `theme_icon_path`.
 
 It returns an `IconFile`, the path tagged as `Image` or `Svg`. The glue in
