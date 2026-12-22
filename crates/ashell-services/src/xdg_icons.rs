@@ -21,6 +21,16 @@ struct IconEntry {
 }
 
 impl IconEntry {
+    fn new(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            normalized: match normalize_icon_name(name) {
+                Cow::Borrowed(_) => None,
+                Cow::Owned(normalized) => Some(normalized.into_boxed_str()),
+            },
+        }
+    }
+
     fn normalized(&self) -> &str {
         self.normalized.as_deref().unwrap_or(&self.name)
     }
@@ -31,16 +41,7 @@ static ICON_CACHE: LazyLock<RwLock<HashMap<String, Option<IconFile>>>> =
 static SYSTEM_ICON_ENTRIES: LazyLock<Vec<IconEntry>> = LazyLock::new(|| {
     load_system_icon_names()
         .iter()
-        .filter_map(|name| {
-            let name_str = name.to_str()?;
-            Some(IconEntry {
-                name: name_str.into(),
-                normalized: match normalize_icon_name(name_str) {
-                    Cow::Borrowed(_) => None,
-                    Cow::Owned(normalized) => Some(normalized.into_boxed_str()),
-                },
-            })
-        })
+        .filter_map(|name| name.to_str().map(IconEntry::new))
         .collect()
 });
 static DESKTOP_ICON_INDEX: LazyLock<HashMap<String, String>> =
@@ -164,6 +165,14 @@ fn lookup_icon(icon_name: &str) -> Option<IconFile> {
     }
     debug!("icon '{icon_name}': no desktop index match");
 
+    if let Some(candidate) = find_normalized_icon(&SYSTEM_ICON_ENTRIES, icon_name)
+        && let Some(path) = lookup_in_theme(candidate)
+    {
+        debug!("icon '{icon_name}': normalized match '{candidate}' at {path:?}");
+        return Some(IconFile::from_path(path));
+    }
+    debug!("icon '{icon_name}': no normalized match");
+
     if let Some(candidates) = find_similar_icon(icon_name) {
         for candidate in candidates {
             debug!("icon '{icon_name}': similar candidate '{candidate}'");
@@ -172,15 +181,7 @@ fn lookup_icon(icon_name: &str) -> Option<IconFile> {
             }
         }
     }
-    debug!("icon '{icon_name}': no similar match");
-
-    if let Some(prefix_candidate) = prefix_match_icon(icon_name)
-        && let Some(path) = lookup_in_theme(&prefix_candidate)
-    {
-        debug!("icon '{icon_name}': prefix match '{prefix_candidate}' at {path:?}");
-        return Some(IconFile::from_path(path));
-    }
-    debug!("icon '{icon_name}': no prefix match — unresolved");
+    debug!("icon '{icon_name}': no similar match — unresolved");
 
     None
 }
@@ -240,7 +241,7 @@ pub fn get_icon_from_theme_path(theme_path: &str, icon_name: &str) -> Option<Ico
 }
 
 /// The path of `icon_name` in the icon theme, without the fallbacks of
-/// [`get_icon_from_name`]: no fuzzy, `.desktop` or prefix matching.
+/// [`get_icon_from_name`]: no `.desktop`, normalized or fuzzy matching.
 pub fn theme_icon_path(icon_name: &str) -> Option<PathBuf> {
     if !is_safe_icon_name(icon_name) {
         debug!("icon '{icon_name}': rejected as unsafe name");
@@ -260,6 +261,19 @@ fn lookup_in_theme(icon_name: &str) -> Option<PathBuf> {
         }),
         None => base_lookup.find(),
     }
+}
+
+fn find_normalized_icon<'a>(entries: &'a [IconEntry], icon_name: &str) -> Option<&'a str> {
+    let normalized = normalize_icon_name(icon_name);
+    // Names without ASCII letters or digits all normalize to the empty name
+    if normalized.is_empty() {
+        return None;
+    }
+
+    entries
+        .iter()
+        .find(|entry| entry.normalized() == normalized.as_ref())
+        .map(|entry| &*entry.name)
 }
 
 fn find_similar_icon(icon_name: &str) -> Option<Vec<Cow<'static, str>>> {
@@ -282,7 +296,8 @@ fn find_similar_icon(icon_name: &str) -> Option<Vec<Cow<'static, str>>> {
         }
 
         if candidate_normalized.contains(normalized.as_ref())
-            || normalized.as_ref().contains(candidate_normalized)
+            || (normalized.contains(candidate_normalized)
+                && contains_whole_segments(icon_name, &candidate.name))
             || candidate_normalized.contains(normalized_no_separators.as_ref())
         {
             matches.push(Cow::Borrowed(&candidate.name));
@@ -297,6 +312,21 @@ fn find_similar_icon(icon_name: &str) -> Option<Vec<Cow<'static, str>>> {
     } else {
         Some(matches)
     }
+}
+
+fn contains_whole_segments(name: &str, part: &str) -> bool {
+    let part = name_segments(part);
+    !part.is_empty()
+        && name_segments(name)
+            .windows(part.len())
+            .any(|window| window == part)
+}
+
+fn name_segments(name: &str) -> Vec<String> {
+    name.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|segment| !segment.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect()
 }
 
 fn normalize_icon_name(name: &str) -> Cow<'_, str> {
@@ -321,36 +351,6 @@ fn strip_icon_separators(name: &str) -> Cow<'_, str> {
     }
 
     Cow::Owned(name.chars().filter(|ch| *ch != '-' && *ch != '_').collect())
-}
-
-fn prefix_match_icon(icon_name: &str) -> Option<Cow<'static, str>> {
-    if SYSTEM_ICON_ENTRIES.is_empty() {
-        return None;
-    }
-
-    let normalized = normalize_icon_name(icon_name);
-
-    if let Some(exact) = SYSTEM_ICON_ENTRIES
-        .iter()
-        .find(|entry| entry.normalized() == normalized.as_ref())
-    {
-        return Some(Cow::Borrowed(&exact.name));
-    }
-
-    let mut candidates: Vec<_> = SYSTEM_ICON_ENTRIES.iter().collect();
-    for (idx, ch) in normalized.chars().enumerate() {
-        candidates.retain(|entry| entry.normalized().chars().nth(idx) == Some(ch));
-
-        if candidates.len() == 1 {
-            return Some(Cow::Borrowed(&candidates[0].name));
-        }
-
-        if candidates.is_empty() {
-            break;
-        }
-    }
-
-    candidates.first().map(|entry| Cow::Borrowed(&*entry.name))
 }
 
 fn find_desktop_icon(icon_name: &str) -> Option<PathBuf> {
@@ -556,8 +556,9 @@ fn icon_directories() -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{
-        IconFile, desktop_entry_keys, find_similar_icon, get_icon_from_file, get_icon_from_name,
-        is_safe_icon_name, normalize_icon_name, strip_icon_separators, theme_icon_path,
+        IconEntry, IconFile, contains_whole_segments, desktop_entry_keys, find_normalized_icon,
+        find_similar_icon, get_icon_from_file, get_icon_from_name, is_safe_icon_name,
+        normalize_icon_name, strip_icon_separators, theme_icon_path,
     };
     use std::path::Path;
 
@@ -591,6 +592,53 @@ mod tests {
     #[test]
     fn find_similar_icon_ignores_names_that_normalize_to_nothing() {
         assert!(find_similar_icon("日本語").is_none());
+    }
+
+    #[test]
+    fn find_normalized_icon_ignores_case_and_separators() {
+        let entries = [IconEntry::new("Foo-Bar"), IconEntry::new("foo")];
+
+        assert_eq!(find_normalized_icon(&entries, "foo_bar"), Some("Foo-Bar"));
+    }
+
+    #[test]
+    fn find_normalized_icon_rejects_a_shared_prefix() {
+        let entries = [IconEntry::new(
+            "chrome-majiogicmcnmdhhlgmkahaleckhjbmlk-Default",
+        )];
+
+        assert_eq!(
+            find_normalized_icon(&entries, "chrome-md-test.localhost__file.md-default"),
+            None
+        );
+    }
+
+    #[test]
+    fn find_normalized_icon_ignores_names_that_normalize_to_nothing() {
+        let entries = [IconEntry::new("アイコン")];
+
+        assert_eq!(find_normalized_icon(&entries, "日本語"), None);
+    }
+
+    #[test]
+    fn contains_whole_segments_matches_runs_of_segments() {
+        assert!(contains_whole_segments("org.telegram.desktop", "Telegram"));
+        assert!(contains_whole_segments("foo_bar.baz", "foo-bar"));
+        assert!(!contains_whole_segments("foo-baz-bar", "foo-bar"));
+    }
+
+    #[test]
+    fn contains_whole_segments_rejects_parts_of_a_segment() {
+        assert!(!contains_whole_segments(
+            "chrome-md-test.localhost__file.md-default",
+            "st"
+        ));
+        assert!(!contains_whole_segments("org.telegram.desktop", "amd"));
+    }
+
+    #[test]
+    fn contains_whole_segments_ignores_names_without_segments() {
+        assert!(!contains_whole_segments("telegram", "アイコン"));
     }
 
     #[test]
