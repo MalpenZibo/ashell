@@ -1,5 +1,6 @@
 use crate::{
     bus,
+    retry::{RETRY_DELAY, failed},
     rfkill::{self, Kind, Switches},
     stream::{channel, send},
 };
@@ -10,7 +11,7 @@ use futures::{
     stream::BoxStream,
     stream_select,
 };
-use log::{debug, error, warn};
+use log::{debug, warn};
 use std::{
     io::{self, ErrorKind},
     pin::pin,
@@ -128,13 +129,21 @@ impl Bluetooth {
         let conn = self.conn.clone();
 
         channel(100, |mut output| async move {
-            let mut events = match Self::events(&conn).await {
-                Ok(events) => events,
-                Err(err) => {
-                    error!("Failed to listen for bluetooth events: {err}");
-                    return;
+            let mut failing = false;
+            let mut events = loop {
+                match Self::events(&conn).await {
+                    Ok(events) => break events,
+                    Err(err) => {
+                        if conn.is_closed() {
+                            warn!("Lost the system bus, no longer watching bluetooth: {err}");
+                            return;
+                        }
+                        failed!(&mut failing, "Failed to listen for bluetooth events: {err}");
+                        tokio::time::sleep(RETRY_DELAY).await;
+                    }
                 }
             };
+            failing = false;
 
             let mut sources = Sources::default();
             let mut last = None;
@@ -181,7 +190,10 @@ impl Bluetooth {
                     match result {
                         Ok(data) => data,
                         Err(err) => {
-                            warn!("Failed to read bluetooth data: {err}");
+                            failed!(&mut failing, "Failed to read bluetooth data: {err}");
+                            tokio::time::sleep(RETRY_DELAY).await;
+                            // Retry the read without waiting for another event.
+                            stale = true;
                             continue;
                         }
                     }
