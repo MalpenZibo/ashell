@@ -221,3 +221,27 @@ styletto-font-system = Системний
 styletto-font-not-installed = Не встановлено
 styletto-font-no-semibold = Немає напівжирного: найближче накреслення
 styletto-font-search = Пошук серед встановлених шрифтів
+
+## Clock
+tempo-tab-calendar = Календар
+tempo-tab-alarms = Будильники
+tempo-tab-timer = Таймер
+tempo-tab-stopwatch = Секундомір
+tempo-no-alarms = Немає будильників
+tempo-add-alarm = Додати будильник
+tempo-alarm = Будильник
+tempo-repeat-never = Ніколи
+tempo-repeat-weekdays = Будні
+tempo-repeat-weekends = Вихідні
+tempo-repeat-everyday = Щодня
+tempo-save = Зберегти
+tempo-cancel = Скасувати
+tempo-snooze = Відкласти
+tempo-dismiss = Вимкнути
+tempo-start = Старт
+tempo-pause = Пауза
+tempo-add-minute = +1 хв
+tempo-lap = Коло
+tempo-lap-n = Коло { $n }
+tempo-timer-finished = Час вийшов
+tempo-minutes = { $n } хв

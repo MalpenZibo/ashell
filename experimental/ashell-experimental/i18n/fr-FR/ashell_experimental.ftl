@@ -224,3 +224,27 @@ styletto-font-system = Système
 styletto-font-not-installed = Non installée
 styletto-font-no-semibold = Pas de demi-gras : la graisse la plus proche
 styletto-font-search = Rechercher parmi les polices installées
+
+## Clock
+tempo-tab-calendar = Calendrier
+tempo-tab-alarms = Alarmes
+tempo-tab-timer = Minuteur
+tempo-tab-stopwatch = Chronomètre
+tempo-no-alarms = Aucune alarme
+tempo-add-alarm = Ajouter une alarme
+tempo-alarm = Alarme
+tempo-repeat-never = Jamais
+tempo-repeat-weekdays = Jours de semaine
+tempo-repeat-weekends = Week-end
+tempo-repeat-everyday = Tous les jours
+tempo-save = Enregistrer
+tempo-cancel = Annuler
+tempo-snooze = Rappel
+tempo-dismiss = Ignorer
+tempo-start = Démarrer
+tempo-pause = Pause
+tempo-add-minute = +1 min
+tempo-lap = Tour
+tempo-lap-n = Tour { $n }
+tempo-timer-finished = Temps écoulé
+tempo-minutes = { $n } min
