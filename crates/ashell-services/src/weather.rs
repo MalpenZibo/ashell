@@ -228,9 +228,13 @@ async fn find_place(
     match location {
         WeatherLocation::City(city) => {
             let found: GeoLocations = client
-                .get(format!(
-                    "https://geocoding-api.open-meteo.com/v1/search?name={city}&count=1&language={language}&format=json"
-                ))
+                .get("https://geocoding-api.open-meteo.com/v1/search")
+                .query(&[
+                    ("name", city.as_str()),
+                    ("count", "1"),
+                    ("language", language),
+                    ("format", "json"),
+                ])
                 .send()
                 .await?
                 .error_for_status()?
@@ -245,17 +249,21 @@ async fn find_place(
                 .ok_or_else(|| anyhow!("no place named {city}"))
         }
         WeatherLocation::Current => {
+            // ipwho.is: ip-api.com's free tier is HTTP-only (HTTPS returns 403).
             let found: IpLocation = client
-                .get("http://ip-api.com/json/")
+                .get("https://ipwho.is/")
                 .send()
                 .await?
                 .error_for_status()?
                 .json()
                 .await?;
 
-            Ok(found.into())
+            found.into_place()
         }
         WeatherLocation::Coordinates(lat, lon) => {
+            if !lat.is_finite() || !lon.is_finite() {
+                anyhow::bail!("invalid coordinates: {lat}, {lon}");
+            }
             let (city, region) = match reverse_geocode(client, *lat, *lon, language).await {
                 Ok(Some(names)) => names,
                 Ok(None) => (format!("Lat: {lat}, Lon: {lon}"), String::new()),
@@ -281,10 +289,16 @@ async fn reverse_geocode(
     lon: f32,
     language: &str,
 ) -> anyhow::Result<Option<(String, String)>> {
+    let lat = lat.to_string();
+    let lon = lon.to_string();
     let response = client
-        .get(format!(
-            "https://nominatim.openstreetmap.org/reverse?format=json&lat={lat}&lon={lon}&accept-language={language}"
-        ))
+        .get("https://nominatim.openstreetmap.org/reverse")
+        .query(&[
+            ("format", "json"),
+            ("lat", lat.as_str()),
+            ("lon", lon.as_str()),
+            ("accept-language", language),
+        ])
         .header("User-Agent", "ashell")
         .send()
         .await?;
@@ -349,23 +363,41 @@ fn region_of(city: &str, admin1: Option<String>, country: Option<String>) -> Str
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct IpLocation {
-    lat: f32,
-    lon: f32,
-    city: String,
-    region_name: String,
-    country: String,
+    #[serde(default)]
+    success: Option<bool>,
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    latitude: Option<f32>,
+    #[serde(default)]
+    longitude: Option<f32>,
+    #[serde(default)]
+    city: Option<String>,
+    #[serde(default)]
+    region: Option<String>,
+    #[serde(default)]
+    country: Option<String>,
 }
 
-impl From<IpLocation> for Place {
-    fn from(value: IpLocation) -> Self {
-        Place {
-            latitude: value.lat,
-            longitude: value.lon,
-            region: region_of(&value.city, Some(value.region_name), Some(value.country)),
-            city: value.city,
+impl IpLocation {
+    fn into_place(self) -> anyhow::Result<Place> {
+        if self.success == Some(false) {
+            anyhow::bail!(
+                "ip location lookup failed: {}",
+                self.message.unwrap_or_else(|| "unknown error".into())
+            );
         }
+        let (Some(latitude), Some(longitude)) = (self.latitude, self.longitude) else {
+            anyhow::bail!("ip location lookup returned no coordinates");
+        };
+        let city = self.city.unwrap_or_default();
+        Ok(Place {
+            latitude,
+            longitude,
+            region: region_of(&city, self.region, self.country),
+            city,
+        })
     }
 }
 
@@ -575,16 +607,34 @@ mod tests {
 
     #[test]
     fn a_located_place_names_its_region_unless_it_repeats() {
-        let ip = |city: &str, region_name: &str| IpLocation {
-            lat: 0.0,
-            lon: 0.0,
-            city: city.into(),
-            region_name: region_name.into(),
-            country: "Austria".into(),
+        let ip = |city: &str, region: &str| IpLocation {
+            success: Some(true),
+            message: None,
+            latitude: Some(0.0),
+            longitude: Some(0.0),
+            city: Some(city.into()),
+            region: Some(region.into()),
+            country: Some("Austria".into()),
         };
 
-        assert_eq!(Place::from(ip("Vienna", "Vienna")).region, "Austria");
-        assert_eq!(Place::from(ip("Graz", "Styria")).region, "Styria");
+        let place = ip("Vienna", "Vienna").into_place().unwrap();
+        assert_eq!(place.region, "Austria");
+        let place = ip("Graz", "Styria").into_place().unwrap();
+        assert_eq!(place.region, "Styria");
+    }
+
+    #[test]
+    fn an_ip_lookup_without_coordinates_is_an_error() {
+        let failed = IpLocation {
+            success: Some(false),
+            message: Some("reserved range".into()),
+            latitude: None,
+            longitude: None,
+            city: None,
+            region: None,
+            country: None,
+        };
+        assert!(failed.into_place().is_err());
     }
 
     #[test]

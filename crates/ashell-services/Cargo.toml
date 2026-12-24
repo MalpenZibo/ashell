@@ -146,6 +146,7 @@ pipewire = { version = "0.10", optional = true }
 regex = { workspace = true, optional = true }
 reqwest = { version = "0.13", default-features = false, features = [
     "json",
+    "query",
     "rustls",
 ], optional = true }
 serde = { version = "1", default-features = false, features = [
