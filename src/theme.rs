@@ -260,6 +260,30 @@ impl Default for AshellTheme {
 /// it, and scaling here would paint that background twice.
 const HOVER_OVERLAY: f32 = 0.04;
 
+/// The same overlay on a light surface. The renderer blends in linear light,
+/// where a light foreground at [`HOVER_OVERLAY`] lifts a dark surface by about
+/// 19 L*, while a dark foreground at the same share dims a light one by less
+/// than 2 L*, too little to see. This share gives a step of about 8 L*.
+const HOVER_OVERLAY_ON_LIGHT: f32 = 0.2;
+
+/// The share of the foreground a hover overlay needs on `surface`.
+fn hover_overlay_alpha(surface: Color) -> f32 {
+    if palette::is_dark(surface) {
+        HOVER_OVERLAY
+    } else {
+        HOVER_OVERLAY_ON_LIGHT
+    }
+}
+
+/// The hover highlight for a widget that paints nothing at rest: the
+/// foreground laid over whatever surface shows through.
+fn hover_overlay(theme: &Theme) -> Color {
+    let palette = theme.palette();
+    palette
+        .text
+        .scale_alpha(hover_overlay_alpha(palette.background))
+}
+
 /// Straight-alpha "a over b", so only one layer ends up painted.
 fn over(a: Color, b: Color) -> Color {
     let alpha = a.a + b.a * (1.0 - a.a);
@@ -790,7 +814,7 @@ impl AshellTheme {
                             .background
                             .base
                             .text
-                            .scale_alpha(0.04)
+                            .scale_alpha(hover_overlay_alpha(palette.background))
                             .into(),
                     ),
                     border: Border {
@@ -818,7 +842,7 @@ impl AshellTheme {
                 },
                 // Transparent at rest, so hover adds an overlay, not a background.
                 (ButtonKind::Outline, Status::Hovered) => button::Style {
-                    background: Some(palette.text.scale_alpha(HOVER_OVERLAY).into()),
+                    background: Some(hover_overlay(theme).into()),
                     border: Border {
                         width: 2.0,
                         radius: radius.into(),
@@ -902,7 +926,7 @@ impl AshellTheme {
                 Status::Active => base,
                 // Transparent at rest, so hover adds an overlay, not a background.
                 Status::Hovered => {
-                    base.background = Some(theme.palette().text.scale_alpha(HOVER_OVERLAY).into());
+                    base.background = Some(hover_overlay(theme).into());
                     base.text_color = theme.palette().text;
                     base
                 }
@@ -1127,7 +1151,7 @@ impl AshellTheme {
                 Status::Active => base,
                 // The group pill already carries the opacity; overlay on it.
                 Status::Hovered => {
-                    base.background = Some(theme.palette().text.scale_alpha(HOVER_OVERLAY).into());
+                    base.background = Some(hover_overlay(theme).into());
                     base
                 }
                 _ => base,
@@ -1155,5 +1179,21 @@ pub fn lerp_color(from: Color, to: Color, t: f32) -> Color {
         g: from.g + (to.g - from.g) * t,
         b: from.b + (to.b - from.b) * t,
         a: from.a + (to.a - from.a) * t,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_light_surface_takes_a_stronger_hover_overlay() {
+        assert_eq!(hover_overlay_alpha(Color::BLACK), HOVER_OVERLAY);
+        assert_eq!(hover_overlay_alpha(Color::WHITE), HOVER_OVERLAY_ON_LIGHT);
+        // Translucent surfaces are judged by their colour, not their alpha.
+        assert_eq!(
+            hover_overlay_alpha(Color::WHITE.scale_alpha(0.5)),
+            HOVER_OVERLAY_ON_LIGHT
+        );
     }
 }
