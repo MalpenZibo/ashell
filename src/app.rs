@@ -1177,6 +1177,7 @@ mod tests {
                 alt: "critical".to_string(),
                 text: Some("3 urgent".to_string()),
                 tooltip: None,
+                color: None,
             }),
         ));
 
@@ -1202,6 +1203,7 @@ mod tests {
                 alt: "critical".to_string(),
                 text: Some("stale".to_string()),
                 tooltip: None,
+                color: None,
             }),
         ));
 

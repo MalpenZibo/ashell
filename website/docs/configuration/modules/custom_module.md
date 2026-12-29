@@ -12,6 +12,7 @@ A **custom module** allows you to:
 - Display the output of a command (live updates from a continuously running process).
 - Run a command when the module is clicked.
 - Change icons dynamically based on output.
+- Change the module color dynamically based on output.
 - Show an alert indicator based on specific conditions.
 - Show a tooltip on hover.
 
@@ -80,13 +81,15 @@ rather than polling every second.
 
 The `listen_cmd` should output JSON in
 the [Waybar format](https://github.com/Alexays/Waybar/wiki/Module:-Custom#script-output),
-using the `text`, `alt` and `tooltip` fields.
+using the `text`, `alt` and `tooltip` fields, plus an optional ashell-specific
+`color` field.
 
 :::warning
 `alt` is **required**. A payload without it fails to parse, the error is logged
 and the update is dropped, so emit `"alt": ""` even when you have nothing to
-match on. `text` and `tooltip` are optional; only `text`, `alt` and `tooltip` are read,
-any other Waybar field (`class`, `percentage`, `tooltip-format`) is ignored.
+match on. `text`, `tooltip` and `color` are optional; only `text`, `alt`,
+`tooltip` and `color` are read, any other field (`class`, `percentage`,
+`tooltip-format`) is ignored.
 :::
 
 :::tip JSON Output
@@ -156,6 +159,23 @@ The tooltip is plain text: Waybar's Pango markup (`<b>`, `<span>`, ...) is
 shown as is. It is not affected by `enable_tooltips` in the
 [settings module](./settings.md#tooltips), which only covers the settings
 indicators.
+
+### Color
+
+When the payload has a non-empty `color`, the module's icon and text are drawn
+in that color, overriding the module's configured `text_color`. It accepts a
+hex color (`#RRGGBB`) or a palette reference such as `success`, `warning`,
+`danger`, `primary`, `text` or `background.strong` (see
+[style colors](../appearance/general.md#colors)). It applies to both `Text` and
+`Button` modules.
+
+```json
+{"text": "82%", "alt": "charging", "color": "success"}
+```
+
+Omit `color` or send an empty string to return to the configured color.
+An invalid color value is ignored with a warning and falls back to the
+configured color; the rest of the payload still applies.
 
 ---
 
